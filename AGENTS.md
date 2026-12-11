@@ -48,7 +48,15 @@ When the mapping is unclear, temporarily break the rule in the implementation an
 
 The zle-integration coverage lives in `cargo test` (the `driver` integration target, `cargo test --test driver`): host zsh sessions on a real pty, including coexistence with third-party plugins, several concurrent shells, and terminal resizing.
 Coexistence is driven by doubles — rc fragments reproducing the techniques real plugins use — so the suite needs no plugin installed anywhere; checking the plugins actually installed on a machine is manual, through `zsh/verify.zsh`.
-CI runs `tests/zsh/keybinds.zsh` (dispatch-widget ownership), `tests/zsh/vectors.zsh` (capture-encoder and plan-decoder golden vectors), and `tests/zsh/transport.zsh` (worker transport write path).
+CI runs four standalone suites with `zsh -f`:
+
+- `tests/zsh/keybinds.zsh` covers dispatch-widget ownership.
+- `tests/zsh/vectors.zsh` covers the zsh side of the wire corpus, including capture, render plans, and session messages.
+- `tests/zsh/state.zsh` covers shell-side state transitions and helper contracts with controlled inputs and stubs.
+- `tests/zsh/transport.zsh` covers worker I/O and lifecycle using the release binaries and FIFO fixtures.
+
+Choose the suite by the rule being asserted. A vector used only as input for a state transition belongs with that scenario as a local fixture.
+
 CI's Linux jobs run the whole suite in a container whose zsh is built from source, as a matrix over the supported versions; the same run reproduces locally (needs Docker) with
 
 ```sh

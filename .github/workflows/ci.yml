@@ -36,8 +36,10 @@ jobs:
         run: cargo test
       - name: zsh keybind ownership
         run: zsh -f tests/zsh/keybinds.zsh
-      - name: zsh plan-decoder vectors
+      - name: zsh wire vectors
         run: zsh -f tests/zsh/vectors.zsh
+      - name: zsh headless state
+        run: zsh -f tests/zsh/state.zsh
       - name: zsh worker transport
         run: zsh -f tests/zsh/transport.zsh
 
