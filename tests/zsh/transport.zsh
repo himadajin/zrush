@@ -261,10 +261,13 @@ unset ZDOTDIR
     local -i _zrush_worker_runtime_tainted=0 _zrush_input_gen=7 _zrush_syn_gen=0
     local -i _zrush_hist_gen=1 _zrush_sync_target=0 _zrush_sync_done=0 _zrush_sync_ok=0
     local -i WAITS=0 ACKS=0 READS=0 FAILURES=0 history_status
+    local -F history_deadline
+    local wait_deadline
     local BUFFER=command ZRUSH_CFG_SYNTAX_ENABLED=true _zrush_worker_rx=
     _zrush_request_plan() { REPLY=42 }
     _zrush_worker_wait() {
       (( ++WAITS ))
+      wait_deadline=$1
       eq "wait descriptors" "$2:$3" "9:$_zrush_worker_ack_fd"
       [[ $mode == timeout ]] && return 1
       [[ $mode == late ]] && deadline=0
@@ -281,8 +284,10 @@ unset ZDOTDIR
       for _zrush_worker_ack_fd in -1 11; do
         for mode in timeout late ready; do
           WAITS=0 ACKS=0 READS=0 FAILURES=0
-          _zrush_request_plan_sync 0 '' 0 0 query
+          history_deadline=$(( EPOCHREALTIME + 5.0 ))
+          _zrush_request_plan_sync "$history_deadline" query
           history_status=$?
+          eq "history wait uses the supplied deadline" "$wait_deadline" "$history_deadline"
           if [[ $mode == ready ]]; then
             eq "history success" $history_status 0
             eq "history response consumed" "$WAITS:$ACKS:$READS:$FAILURES" 1:1:1:0

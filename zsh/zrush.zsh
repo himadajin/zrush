@@ -2917,29 +2917,11 @@ _zrush_hist_reconcile() {
   return 0
 }
 
-# behavior.md "History Menu": one absolute deadline, anchored here -- once the
-# payload is synthesized, on the cold path -- covers the lazy worker start, the
-# handshake, the optional history-snapshot and the plan pipelined behind it, and
-# ends on the plan's terminal response (the snapshot's is consumed on the way
-# there). Cold does not get a second deadline.
-_zrush_request_plan_sync() {  # cold snapshot-payload snapshot-head snapshot-count query [offset]
+_zrush_request_plan_sync() {  # deadline query [offset]
   emulate -L zsh
-  local -i cold=$1
-  local payload=$2
-  local -i head=$3 count=$4
-  local query=$5
-  local -i offset=${6:-0}
-  local -F deadline=$(( EPOCHREALTIME + ${ZRUSH_HISTORY_DEADLINE_MS:-100} / 1000.0 ))
-  local -i gen=$_zrush_hist_gen
-  if (( cold )); then
-    # The one path allowed to start a worker synchronously; the update path is
-    # not (behavior.md "Worker Lifecycle").
-    _zrush_worker_ensure_session || return 1
-    _zrush_request_history history-snapshot "$payload" || return 1
-    gen=$REPLY
-    _zrush_hist_latch $gen $head $count
-    _zrush_hist_unacked=0
-  fi
+  local -F deadline=$1
+  local query=$2
+  local -i offset=${3:-0} gen=$_zrush_hist_gen
   # cli-protocol.md "history profile": trailing-space is always false, so the
   # inserted text is the history line verbatim.
   _zrush_request_plan $gen "$query" $offset || return 1
@@ -3010,9 +2992,18 @@ _zrush_open_history_menu() {  # ZLE widget context
   else
     _zlog "history: fingerprint warm (generation=$_zrush_hist_gen)"
   fi
+  # See behavior.md "History Menu" for the synchronous exchange deadline.
+  local -F deadline=$(( EPOCHREALTIME + ${ZRUSH_HISTORY_DEADLINE_MS:-100} / 1000.0 ))
+  if (( cold )) &&
+     _zrush_worker_ensure_session &&
+     _zrush_request_history history-snapshot "$payload"; then
+    _zrush_hist_latch $REPLY $head $count
+    _zrush_hist_unacked=0
+  fi
   # cli-protocol.md "history profile": the whole buffer is the query (the
   # sender strips NUL from --query).
-  if _zrush_request_plan_sync $cold "$payload" $head $count "${BUFFER//$'\0'/}" 0 &&
+  if (( _zrush_hist_gen > 0 )) &&
+     _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" 0 &&
      (( _zrush_plan_npos > 0 )); then
     _zrush_plan_offset=0
     _zrush_selected=1
@@ -3299,7 +3290,8 @@ _zrush_history_replan() {  # $1=offset $2=1|last
   emulate -L zsh
   local -i offset=$1
   local sel=$2
-  if ! _zrush_request_plan_sync 0 '' 0 0 "${BUFFER//$'\0'/}" $offset ||
+  local -F deadline=$(( EPOCHREALTIME + ${ZRUSH_HISTORY_DEADLINE_MS:-100} / 1000.0 ))
+  if ! _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" $offset ||
      (( _zrush_plan_npos < 1 )); then
     _zrush_teardown
     _zlog "history: replan failed offset=$offset"
