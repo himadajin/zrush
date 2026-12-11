@@ -671,7 +671,7 @@ current input は最後に受理した `input` 通知そのもの(その全フ�
 > `invalid-payload` 応答 — `tests/vectors/plan/`(`tests/vectors.rs`)。
 > パーサの全域性 — `src/record.rs` の proptest。
 > 「history profile」の送信側規範(イベント番号との対応、制御バイト行の除外、バイト上限での打ち切り) —
-> `tests/zsh/vectors.zsh`。受信側の解釈は上記のベクタが覆う。
+> `tests/zsh/state.zsh`。受信側の解釈は上記のベクタが覆う。
 > 「compsys Capture Profile」の transport 側の規範(pid レコードの除去)も上記の検証の範囲外。
 
 `store` / `history-snapshot` / `history-append` の `candidate_payload` は、すべてこの形式である。
