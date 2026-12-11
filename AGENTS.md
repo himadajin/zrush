@@ -33,6 +33,19 @@ cargo build --release
 cargo test
 ```
 
+Verify each rule once at the lowest layer that can observe it. At higher layers, exercise each integration path once to verify its wiring.
+
+- Rust module unit tests cover pure logic, with one owning module per rule.
+- Worker session unit tests (`src/worker.rs`) cover request, response, and event semantics.
+- Golden vectors (`tests/vectors/`) cover the shared wire contract, with each applicable side checked independently.
+- Headless zsh tests (`tests/zsh/`) cover shell-side state transitions and transport behavior observable without ZLE.
+- Driver tests (`tests/driver/`) cover integration that requires real ZLE, compsys, or a pty.
+- Process tests (`tests/cli.rs` and `tests/worker_control.rs`) cover the binary's process-level contract.
+
+For each assertion removed, identify the remaining test in the PR body or explain why the current contract no longer requires that coverage.
+Move required coverage to its owning layer before removing the old check, in the same PR.
+When the mapping is unclear, temporarily break the rule in the implementation and confirm that the remaining test fails.
+
 The zle-integration coverage lives in `cargo test` (the `driver` integration target, `cargo test --test driver`): host zsh sessions on a real pty, including coexistence with third-party plugins, several concurrent shells, and terminal resizing.
 Coexistence is driven by doubles — rc fragments reproducing the techniques real plugins use — so the suite needs no plugin installed anywhere; checking the plugins actually installed on a machine is manual, through `zsh/verify.zsh`.
 CI runs `tests/zsh/keybinds.zsh` (dispatch-widget ownership), `tests/zsh/vectors.zsh` (capture-encoder and plan-decoder golden vectors), and `tests/zsh/transport.zsh` (worker transport write path).
