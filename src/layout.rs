@@ -26,7 +26,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::record::{Batch, Candidate};
 use crate::span::CharSpan;
-use crate::wire::{Navigation as Nav, Role};
+use crate::wire::{Navigation as Nav, Role, Transition, Window};
 
 /// Column cap and gutter width: Rust-internal constants, not part of the
 /// protocol (cli-protocol.md "列数").
@@ -60,8 +60,8 @@ pub(crate) struct Options {
     pub row_budget: usize,
     pub width: usize,
     pub style: Style,
-    pub more_prev: bool,
-    pub more_next: bool,
+    pub offset: usize,
+    pub selected: usize,
 }
 
 /// A computed highlight whose `span` is a char range over the full listing
@@ -81,7 +81,7 @@ pub(crate) struct Highlight {
 pub(crate) struct Plan {
     /// L display rows (no trailing/embedded newline per row).
     pub rows: Vec<Vec<u8>>,
-    pub window: Option<crate::wire::Window>,
+    pub window: Window,
     pub indicators: Vec<Vec<u8>>,
     /// H highlight entries.
     pub highlights: Vec<Highlight>,
@@ -97,15 +97,15 @@ pub(crate) struct Plan {
 
 /// Display text and the char offsets that belong to the source candidate.
 ///
-/// `text` is already composed and normalized by plan.rs. `number_range` is
+/// `text` is already composed and normalized. `number_range` is
 /// the optional history-number span inside that text. `match_offset` is
 /// `Some(offset)` when the text contains match-text and match highlights are
 /// allowed, and `None` when a display-text (`d`) value replaced match-text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CellSource {
-    pub text: Vec<u8>,
-    pub number_range: Option<CharSpan>,
-    pub match_offset: Option<usize>,
+struct CellSource {
+    text: Vec<u8>,
+    number_range: Option<CharSpan>,
+    match_offset: Option<usize>,
 }
 
 /// One group in first-occurrence order. Members are candidate indexes in
@@ -159,62 +159,44 @@ struct OffsetState {
     cell_ranges: Vec<CharSpan>,
 }
 
-/// Build the render plan for a ranked candidate list.
-///
-/// `candidates` must already be in rank order (matching.rs + ranking.rs);
-/// this module does not re-sort. `spans[i]` are `matching::QueryMatcher::
-/// spans()`'s char ranges over `candidates[i].match_text()`, aligned by
-/// index; a missing or empty entry means no match decoration for that
-/// candidate.
-/// `options.row_budget`/`options.width` are `--rows`/`--width`
-/// (cli-protocol.md "Startup and Responsibilities"), assumed >= 1 by the caller but handled
-/// gracefully at 0 too. `options.style` is the producer-specific
-/// geometry. `more_prev` / `more_next` mark a history window that can
-/// leave this plan in that direction (cli-protocol.md "Navigation"); both are
-/// false for a completion listing.
-pub(crate) fn build(
-    candidates: &[Candidate<'_>],
-    batches: &[Batch<'_>],
-    sources: &[CellSource],
-    spans: &[Vec<CharSpan>],
-    options: Options,
-) -> Plan {
-    assert_eq!(
-        candidates.len(),
-        sources.len(),
-        "cell sources must align with candidates"
-    );
+/// cli-protocol.md "Display Row Contents".
+fn compose_cell_sources(candidates: &[Candidate<'_>]) -> Vec<CellSource> {
+    let number_width = candidates
+        .iter()
+        .filter_map(|candidate| candidate.n.map(<[u8]>::len))
+        .max()
+        .map(|width| width.max(5));
 
-    let groups = group_candidates(candidates, batches, sources);
-    let grid = render_grid(
-        &groups,
-        sources,
-        options.row_budget,
-        options.width,
-        options.style,
-        0,
-    );
-    let offsets = compute_offsets(sources, spans, &grid);
-    let nav = build_navigation(
-        &grid.group_bounds,
-        grid.positions.len(),
-        options.more_prev,
-        options.more_next,
-    );
+    candidates
+        .iter()
+        .map(|candidate| {
+            let base = normalize_control_bytes(candidate.d.unwrap_or(candidate.match_text()));
+            let matchable = candidate.d.is_none();
+            let Some(number) = candidate.n else {
+                return CellSource {
+                    text: base.into_owned(),
+                    number_range: None,
+                    match_offset: matchable.then_some(0),
+                };
+            };
 
-    Plan {
-        rows: grid.rows,
-        highlights: offsets.highlights,
-        cell_ranges: offsets.cell_ranges,
-        nav,
-        positions: grid.positions,
-        window: None,
-        indicators: Vec::new(),
-    }
+            let width = number_width.expect("a numbered candidate establishes number width");
+            let padding = width - number.len();
+            let mut text = Vec::with_capacity(width + 2 + base.len());
+            text.resize(padding, b' ');
+            text.extend_from_slice(number);
+            text.extend_from_slice(b"  ");
+            text.extend_from_slice(&base);
+
+            CellSource {
+                text,
+                number_range: Some(CharSpan::new(padding, padding + number.len())),
+                match_offset: matchable.then_some(width + 2),
+            }
+        })
+        .collect()
 }
 
-/// Group candidates by key in first-occurrence order. A group's own member
-/// order remains the incoming rank order.
 fn group_candidates<'candidate, 'batch>(
     candidates: &[Candidate<'candidate>],
     batches: &[Batch<'batch>],
@@ -310,97 +292,127 @@ fn window_geometry(
 }
 
 /// behavior.md "Display" and "Selection and Keybindings".
-pub(crate) fn build_completion(
+pub(crate) fn build(
     candidates: &[Candidate<'_>],
     batches: &[Batch<'_>],
-    sources: &[CellSource],
-    spans: &[Vec<CharSpan>],
     options: Options,
-    offset: usize,
-    selected: usize,
+    match_spans: impl FnMut(usize) -> Vec<CharSpan>,
 ) -> Plan {
-    let groups = group_candidates(candidates, batches, sources);
     let total = candidates.len();
-    let selected = selected.min(total);
-    let overflow = window_geometry(&groups, options.row_budget, options.width, Style::Grid, 0)
-        .iter()
-        .map(|group| group.count)
-        .sum::<usize>()
-        < total;
-    let show_indicator = overflow && options.row_budget > 1;
-    let budget = options
-        .row_budget
-        .saturating_sub(usize::from(show_indicator))
-        .max(1);
-    let mut offset = if selected == 0 || !overflow {
-        0
-    } else {
-        offset.min(selected - 1)
-    };
-    let end = |start| {
-        start
-            + window_geometry(&groups, budget, options.width, Style::Grid, start)
-                .iter()
-                .map(|group| group.count)
-                .sum::<usize>()
-    };
-    if selected > end(offset) {
-        let mut lo = offset + 1;
-        let mut hi = selected - 1;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if end(mid) >= selected {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        offset = lo;
+    if total == 0 || options.row_budget == 0 {
+        return Plan::default();
     }
-    let grid = render_grid(&groups, sources, budget, options.width, Style::Grid, offset);
-    let offsets = compute_offsets(sources, spans, &grid);
-    let count = grid.positions.len();
-    let nav = build_navigation(&grid.group_bounds, count, false, offset + count < total);
-    let local_selected = selected.saturating_sub(offset);
+
+    let history = options.style == Style::History;
+    let (groups, mut sources) = if history {
+        // Width cannot affect how many rows a history window holds.
+        (
+            vec![Group {
+                key: b"",
+                heading: b"",
+                members: (0..total).collect(),
+                max_width: 1,
+            }],
+            Vec::new(),
+        )
+    } else {
+        let sources = compose_cell_sources(candidates);
+        (group_candidates(candidates, batches, &sources), sources)
+    };
+    let geometry =
+        |budget, offset| window_geometry(&groups, budget, options.width, options.style, offset);
+    let visible_count =
+        |groups: &[GroupGeometry]| groups.iter().map(|group| group.count).sum::<usize>();
+    let first = geometry(options.row_budget, 0);
+    let overflow = visible_count(&first) < total;
+    let show_indicator = !history && overflow && options.row_budget > 1;
+    let budget = options.row_budget - usize::from(show_indicator);
+    let selected = options.selected.min(total);
+    let (offset, mut placed) = if !overflow {
+        (0, first)
+    } else {
+        let last_start = if history {
+            total.saturating_sub(budget)
+        } else {
+            total - 1
+        };
+        let start = options
+            .offset
+            .min(selected.saturating_sub(1))
+            .min(last_start);
+        let end = |offset| offset + visible_count(&geometry(budget, offset));
+        let offset = window_start(start, selected, end);
+        (offset, geometry(budget, offset))
+    };
+    let count = visible_count(&placed);
+    let source_start = if history {
+        sources = compose_cell_sources(&candidates[offset..offset + count]);
+        let max_width = sources
+            .iter()
+            .map(|cell| display_width(&cell.text))
+            .max()
+            .unwrap_or(0);
+        placed[0].width = group_gmaxw(options.width, max_width);
+        offset
+    } else {
+        0
+    };
+    let source = |index: usize| &sources[index - source_start];
+    let grid = render_grid(&groups, placed, source, options.width, options.style);
+    let offsets = compute_offsets(source, match_spans, &grid);
+    let window = Window {
+        offset,
+        total,
+        selected: selected.saturating_sub(offset),
+    };
+    let nav = build_navigation(&grid.group_bounds, window, options.style);
     let mut plan = Plan {
         rows: grid.rows,
         highlights: offsets.highlights,
         cell_ranges: offsets.cell_ranges,
         nav,
         positions: grid.positions,
-        window: Some(crate::wire::Window {
-            offset,
-            total,
-            selected: local_selected,
-        }),
+        window,
         indicators: Vec::new(),
     };
     if show_indicator {
-        plan.indicators = (0..=count)
-            .map(|p| {
-                if p == 0 {
-                    return Vec::new();
-                }
-                let n = offset + p;
-                let text = format!("{n}/{total}");
+        plan.indicators = std::iter::once(Vec::new())
+            .chain((1..=count).map(|p| {
+                let text = format!("{}/{total}", offset + p);
                 truncate_to_width(text.as_bytes(), options.width).0.to_vec()
-            })
+            }))
             .collect();
-        plan.rows.push(plan.indicators[local_selected].clone());
+        plan.rows.push(plan.indicators[window.selected].clone());
     }
     plan
 }
 
-fn render_grid(
+fn window_start(start: usize, selected: usize, end: impl Fn(usize) -> usize) -> usize {
+    if selected <= end(start) {
+        return start;
+    }
+    let mut lo = start + 1;
+    let mut hi = selected - 1;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if end(mid) >= selected {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+fn render_grid<'a>(
     groups: &[Group<'_>],
-    sources: &[CellSource],
-    row_budget: usize,
+    placed: Vec<GroupGeometry>,
+    source: impl Fn(usize) -> &'a CellSource,
     width: usize,
     style: Style,
-    offset: usize,
 ) -> GridState {
     let mut grid = GridState::default();
-    for geometry in window_geometry(groups, row_budget, width, style, offset) {
+    for geometry in placed {
         let group = &groups[geometry.group];
         let show_heading = geometry.show_heading;
         let (cols, grows, gcount, gmaxw) =
@@ -442,7 +454,7 @@ fn render_grid(
                 }
                 let cell_start = in_row;
                 let candidate = members_shown[p_local - 1];
-                let source = &sources[candidate];
+                let source = source(candidate);
                 let (content, cwidth, cchars) = truncate_to_width(&source.text, gmaxw);
                 row_bytes.extend_from_slice(content);
                 let pad = gmaxw - cwidth;
@@ -476,9 +488,9 @@ fn render_grid(
 /// Resolve row-relative marks into listing-wide char ranges and highlights.
 /// The row starts are intentionally calculated only after grid construction,
 /// because offsets span the concatenated listing rather than one row.
-fn compute_offsets(
-    sources: &[CellSource],
-    spans: &[Vec<CharSpan>],
+fn compute_offsets<'a>(
+    source: impl Fn(usize) -> &'a CellSource,
+    mut match_spans: impl FnMut(usize) -> Vec<CharSpan>,
     grid: &GridState,
 ) -> OffsetState {
     let row_starts = row_starts(&grid.row_lens);
@@ -500,7 +512,7 @@ fn compute_offsets(
     for cell in &grid.cell_marks {
         let start = row_starts[cell.row] + cell.in_row_start;
         cell_ranges[cell.pos - 1] = CharSpan::new(start, start + cell.content_chars);
-        let source = &sources[cell.candidate];
+        let source = source(cell.candidate);
         if let Some(number) = source.number_range {
             let span = number.clip(cell.content_chars).shift(start);
             if !span.is_empty() {
@@ -511,11 +523,9 @@ fn compute_offsets(
                 });
             }
         }
-        if let Some(match_offset) = source.match_offset
-            && let Some(candidate_spans) = spans.get(cell.candidate)
-        {
+        if let Some(match_offset) = source.match_offset {
             let visible_match_chars = cell.content_chars.saturating_sub(match_offset);
-            for &candidate_span in candidate_spans {
+            for candidate_span in match_spans(cell.candidate) {
                 let span = candidate_span
                     .clip(visible_match_chars)
                     .shift(start + match_offset);
@@ -548,35 +558,45 @@ fn row_starts(row_lens: &[usize]) -> Vec<usize> {
 
 /// Build position-indexed navigation from the bounds produced by the grid
 /// phase. Each position owns one complete, typed group-bound record.
-fn build_navigation(
-    bounds: &[GroupBounds],
-    positions: usize,
-    more_prev: bool,
-    more_next: bool,
-) -> Vec<Nav> {
-    let mut nav = Vec::with_capacity(positions);
-    for pos in 1..=positions {
-        let next = if pos == positions {
-            if more_next { 0 } else { pos }
-        } else {
-            pos + 1
-        };
-        let prev = if pos == 1 { 0 } else { pos - 1 };
-        let group = bounds[pos - 1];
-        let left = if more_prev {
-            0
-        } else {
-            group.start.max(pos.saturating_sub(group.grows))
-        };
-        let right = group.end.min(pos + group.grows);
-        nav.push(Nav {
-            next,
-            prev,
-            left,
-            right,
-        });
-    }
-    nav
+fn build_navigation(bounds: &[GroupBounds], window: Window, style: Style) -> Vec<Nav> {
+    let positions = bounds.len();
+    let end = window.offset + positions;
+    let history = style == Style::History;
+    bounds
+        .iter()
+        .enumerate()
+        .map(|(idx, group)| {
+            let pos = idx + 1;
+            let next = if pos < positions {
+                Transition::Select(pos + 1)
+            } else if end < window.total {
+                Transition::Replan(end + 1)
+            } else {
+                Transition::Select(pos)
+            };
+            let prev = if pos > 1 {
+                Transition::Select(pos - 1)
+            } else if window.offset > 0 {
+                Transition::Replan(window.offset)
+            } else if history {
+                Transition::Close
+            } else {
+                Transition::Deselect
+            };
+            let left = if history && window.offset > 0 {
+                Transition::Replan(1)
+            } else {
+                Transition::Select(group.start.max(pos.saturating_sub(group.grows)))
+            };
+            let right = Transition::Select(group.end.min(pos + group.grows));
+            Nav {
+                next,
+                prev,
+                left,
+                right,
+            }
+        })
+        .collect()
 }
 
 /// Group key resolution (cli-protocol.md "グループ分割"): `J` takes
@@ -645,7 +665,7 @@ fn grid_dims(
 /// heading text. One byte maps to one byte, so char offsets computed on
 /// the original text stay valid. Zero-copy when there is nothing to
 /// replace.
-pub(crate) fn normalize_control_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
+fn normalize_control_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
     if bytes.iter().any(|&b| is_control_byte(b)) {
         Cow::Owned(
             bytes
@@ -788,19 +808,17 @@ mod tests {
         row_budget: usize,
         width: usize,
     ) -> Plan {
-        let sources = crate::plan::compose_cell_sources(candidates);
         super::build(
             candidates,
             batches,
-            &sources,
-            spans,
             Options {
                 row_budget,
                 width,
                 style: Style::Grid,
-                more_prev: false,
-                more_next: false,
+                offset: 0,
+                selected: 0,
             },
+            |idx| spans.get(idx).cloned().unwrap_or_default(),
         )
     }
 
@@ -987,8 +1005,10 @@ mod tests {
         // width to keep everything in a single column (grows-limited).
         let batches = [batch(b"", b"")];
         let cands: Vec<Candidate<'_>> = (0..5).map(|_| cand(b"x", None, None, 0)).collect();
-        let plan = build(&cands, &batches, &spans_none(5), 2, 3);
-        assert_eq!(plan.positions.len(), 2); // dropped the other 3
+        let sources = compose_cell_sources(&cands);
+        let groups = group_candidates(&cands, &batches, &sources);
+        let placed = window_geometry(&groups, 2, 3, Style::Grid, 0);
+        assert_eq!(placed[0].count, 2);
     }
 
     // ---- offsets: char count vs display width ----
@@ -1228,10 +1248,10 @@ mod tests {
         assert_eq!(
             n,
             Nav {
-                next: 1,
-                prev: 0,
-                left: 1,
-                right: 1
+                next: Transition::Select(1),
+                prev: Transition::Deselect,
+                left: Transition::Select(1),
+                right: Transition::Select(1)
             }
         );
     }
@@ -1251,28 +1271,28 @@ mod tests {
         assert_eq!(
             plan.nav[0],
             Nav {
-                next: 2,
-                prev: 0,
-                left: 1,
-                right: 3
+                next: Transition::Select(2),
+                prev: Transition::Deselect,
+                left: Transition::Select(1),
+                right: Transition::Select(3)
             }
         );
         assert_eq!(
             plan.nav[1],
             Nav {
-                next: 3,
-                prev: 1,
-                left: 1,
-                right: 3
+                next: Transition::Select(3),
+                prev: Transition::Select(1),
+                left: Transition::Select(1),
+                right: Transition::Select(3)
             }
         );
         assert_eq!(
             plan.nav[2],
             Nav {
-                next: 3,
-                prev: 2,
-                left: 1,
-                right: 3
+                next: Transition::Select(3),
+                prev: Transition::Select(2),
+                left: Transition::Select(1),
+                right: Transition::Select(3)
             }
         );
     }
@@ -1289,8 +1309,8 @@ mod tests {
         assert_eq!(plan.positions.len(), 5);
         // pos5 is alone in its column (grows=2): left = max(1, 5-2) = 3.
         let n5 = plan.nav[4];
-        assert_eq!(n5.left, 3);
-        assert_eq!(n5.right, 5); // min(5, 5+2) clamped to group end
+        assert_eq!(n5.left, Transition::Select(3));
+        assert_eq!(n5.right, Transition::Select(5)); // min(5, 5+2) clamped to group end
     }
 
     #[test]
@@ -1341,46 +1361,46 @@ mod tests {
         assert_eq!(
             plan.nav[0],
             Nav {
-                next: 2,
-                prev: 0,
-                left: 1,
-                right: 3
+                next: Transition::Select(2),
+                prev: Transition::Deselect,
+                left: Transition::Select(1),
+                right: Transition::Select(3)
             }
         ); // a
         assert_eq!(
             plan.nav[1],
             Nav {
-                next: 3,
-                prev: 1,
-                left: 1,
-                right: 4
+                next: Transition::Select(3),
+                prev: Transition::Select(1),
+                left: Transition::Select(1),
+                right: Transition::Select(4)
             }
         ); // b
         assert_eq!(
             plan.nav[2],
             Nav {
-                next: 4,
-                prev: 2,
-                left: 1,
-                right: 5
+                next: Transition::Select(4),
+                prev: Transition::Select(2),
+                left: Transition::Select(1),
+                right: Transition::Select(5)
             }
         ); // c
         assert_eq!(
             plan.nav[3],
             Nav {
-                next: 5,
-                prev: 3,
-                left: 2,
-                right: 5
+                next: Transition::Select(5),
+                prev: Transition::Select(3),
+                left: Transition::Select(2),
+                right: Transition::Select(5)
             }
         ); // d
         assert_eq!(
             plan.nav[4],
             Nav {
-                next: 5,
-                prev: 4,
-                left: 3,
-                right: 5
+                next: Transition::Select(5),
+                prev: Transition::Select(4),
+                left: Transition::Select(3),
+                right: Transition::Select(5)
             }
         ); // e
     }
@@ -1392,19 +1412,17 @@ mod tests {
             .iter()
             .map(|w| cand(w.as_bytes(), None, None, 0))
             .collect();
-        let sources = crate::plan::compose_cell_sources(&cands);
         let plan = super::build(
             &cands,
             &batches,
-            &sources,
-            &spans_none(5),
             Options {
                 row_budget: 5,
                 width: 40,
                 style: Style::History,
-                more_prev: false,
-                more_next: false,
+                offset: 0,
+                selected: 1,
             },
+            |_| Vec::new(),
         );
 
         // Logical positions and insertion lookup stay newest-first even
@@ -1419,34 +1437,34 @@ mod tests {
             plan.nav,
             vec![
                 Nav {
-                    next: 2,
-                    prev: 0,
-                    left: 1,
-                    right: 5,
+                    next: Transition::Select(2),
+                    prev: Transition::Close,
+                    left: Transition::Select(1),
+                    right: Transition::Select(5),
                 },
                 Nav {
-                    next: 3,
-                    prev: 1,
-                    left: 1,
-                    right: 5,
+                    next: Transition::Select(3),
+                    prev: Transition::Select(1),
+                    left: Transition::Select(1),
+                    right: Transition::Select(5),
                 },
                 Nav {
-                    next: 4,
-                    prev: 2,
-                    left: 1,
-                    right: 5,
+                    next: Transition::Select(4),
+                    prev: Transition::Select(2),
+                    left: Transition::Select(1),
+                    right: Transition::Select(5),
                 },
                 Nav {
-                    next: 5,
-                    prev: 3,
-                    left: 1,
-                    right: 5,
+                    next: Transition::Select(5),
+                    prev: Transition::Select(3),
+                    left: Transition::Select(1),
+                    right: Transition::Select(5),
                 },
                 Nav {
-                    next: 5,
-                    prev: 4,
-                    left: 1,
-                    right: 5,
+                    next: Transition::Select(5),
+                    prev: Transition::Select(4),
+                    left: Transition::Select(1),
+                    right: Transition::Select(5),
                 },
             ]
         );
@@ -1454,31 +1472,28 @@ mod tests {
 
     #[test]
     fn history_nav_marks_window_edges() {
-        let batches = [batch(b"", b"")];
-        let cands: Vec<Candidate<'_>> = ["a", "b", "c"]
+        let cands: Vec<_> = ["a", "b", "c", "d", "e"]
             .iter()
             .map(|w| cand(w.as_bytes(), None, None, 0))
             .collect();
-        let sources = crate::plan::compose_cell_sources(&cands);
         let plan = super::build(
             &cands,
-            &batches,
-            &sources,
-            &spans_none(3),
+            &[],
             Options {
                 row_budget: 3,
                 width: 40,
                 style: Style::History,
-                more_prev: true,
-                more_next: true,
+                offset: 1,
+                selected: 2,
             },
+            |_| Vec::new(),
         );
-        assert_eq!(plan.nav[0].prev, 0);
-        assert_eq!(plan.nav[0].left, 0);
-        assert_eq!(plan.nav[0].next, 2);
-        assert_eq!(plan.nav[2].next, 0);
-        assert_eq!(plan.nav[2].left, 0);
-        assert_eq!(plan.nav[2].right, 3);
+        assert_eq!(plan.nav[0].prev, Transition::Replan(1));
+        assert_eq!(plan.nav[0].left, Transition::Replan(1));
+        assert_eq!(plan.nav[0].next, Transition::Select(2));
+        assert_eq!(plan.nav[2].next, Transition::Replan(5));
+        assert_eq!(plan.nav[2].left, Transition::Replan(1));
+        assert_eq!(plan.nav[2].right, Transition::Select(3));
     }
 
     #[test]
@@ -1502,9 +1517,12 @@ mod tests {
             cand(b"b", None, None, 1), // group "g2": needs 2, only 1 left -> drop + stop
             cand(b"c", None, None, 2), // headingless bucket: would fit alone, never reached
         ];
-        let plan = build(&cands, &batches, &spans_none(3), 3, 40);
-        assert_eq!(plan.rows, vec![b"g1".to_vec(), b"a".to_vec()]);
-        assert_eq!(plan.positions, vec![0]); // only "a"; "b" and "c" both absent
+        let sources = compose_cell_sources(&cands);
+        let groups = group_candidates(&cands, &batches, &sources);
+        let placed = window_geometry(&groups, 3, 40, Style::Grid, 0);
+        let grid = render_grid(&groups, placed, |idx| &sources[idx], 40, Style::Grid);
+        assert_eq!(grid.rows, vec![b"g1".to_vec(), b"a".to_vec()]);
+        assert_eq!(grid.positions, vec![0]); // only "a"; "b" and "c" both absent
     }
 
     #[test]

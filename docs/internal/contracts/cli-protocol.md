@@ -219,7 +219,7 @@ store:            ["store", request_id, slot, candidate_generation, input_genera
 history-snapshot: ["history-snapshot", request_id, candidate_generation, candidate_payload]
 history-append:   ["history-append", request_id, candidate_generation, candidate_payload]
 plan:             ["plan", request_id, candidate_generation, query, mode, smart_case,
-                   rows, width, history_limit, offset]
+                   rows, width, history_limit, offset, selected]
 completion:       ["completion", request_id, input_generation, offset, selected, rows, width]
 ok:               ["ok", request_id, body]
 error:            ["error", request_id, code]
@@ -231,10 +231,10 @@ error:            ["error", request_id, code]
 `history-snapshot` / `history-append` は同じ形式のストリームを worker の history index へ渡し、
 `plan` は history index を `candidate_generation` で参照して描画プランを得る。
 候補 payload は `plan` に載せない。
-`completion` は通常補完の表示窓を非同期で再描画する。`input_generation` は現在の解決済み入力、
-`offset` は全体候補順の窓先頭(0 始まり)、`selected` は操作対象の全体位置(1 始まり)である。
-両者は canonical な非負 ASCII 整数(`selected` は正)、`rows` / `width` は最新サイズを使う。
-worker は入力に対応して保持する候補だけを使い、対象を収める最小の窓移動を計算する。
+`completion` は通常補完の表示窓を非同期で再描画する。`input_generation` は現在の解決済み入力である。
+再描画では履歴・通常補完とも、表示中の窓先頭 `offset`、移動先 `selected`、最新の `rows` / `width` を使う。
+履歴を開くときは `offset = 0`、`selected = 1` を送る。
+通常補完の再描画には、worker が入力に対応して保持する候補だけを使う。
 現在の入力に一致しなければ `superseded`、未解決または候補を失っていれば `unknown-generation`、
 形式不正は `invalid-request` を返す。成功は描画プランを持つ `ok`。
 zsh は高々 1 個の通常補完再描画を待ち、その間の移動・確定を押下順に保持する。
@@ -292,12 +292,12 @@ zsh は高々 1 個の通常補完再描画を待ち、その間の移動・確�
   history index を参照する `plan` が index の新しい側から走査する件数の上限であり、
   worker はこれを retention cap へクランプする(走査の意味論は「history profile」節)。
   欠落・非 canonical 表記は不正である。
-- `offset`: `plan` と `completion` が持つ、先頭ゼロなしの非負 canonical ASCII 10 進数。
-  `plan` では `0..=18446744073709551615` で、history profile のランキング後のマッチ列における窓の先頭。
-  worker は走査範囲のマッチ件数と `rows` から有効な最大値へクランプする。
-  `completion` では `0..=9223372036854775807` で、グループ化後の全体候補順における窓の先頭。
-  どちらも 0 始まりであり、通常補完は selected が収まる最小量だけ窓を動かす。
-  欠落・非 canonical 表記は不正である。
+- `offset` と `selected`: `plan` と `completion` に必須の canonical ASCII 10 進数。
+  `offset` は全一致候補順での表示中の窓先頭(0 始まり、`0..=9223372036854775807`)、
+  `selected` は移動先の全体位置(1 始まり、`1..=9223372036854775807`)。
+  移動先が全一致候補数を超える場合は末尾にクランプする。全候補が収まる場合は窓を先頭に戻す。
+  溢れる場合、移動先を収める最小量だけ窓を動かす。
+  履歴の窓先頭は行予算で末尾まで埋められる位置を上限とする。
 - `query`: マッチングに用いるユーザーの as-typed バイト列(NUL 除去済み)。空も有効
   (空クエリは全候補が最高同点マッチになる)。
   履歴 `plan` では history profile が値を定め、入力通知では compsys profile が値を定める。
@@ -871,9 +871,9 @@ NUL(`\0`)終端フィールドの平坦列。数値は ASCII 10 進表記。順�
 次の 1 個: H(ハイライトエントリ数)
 続く H 個: "role pos start len"(空白区切り)
 続く P 個: "start len"(位置ごとのセル実テキスト範囲)
-続く P 個: "next prev left right"(位置ごとのナビゲーション先)
+続く P 個: "next prev left right"(位置ごとのナビゲーション遷移)
 続く P 個: 位置ごとの挿入テキスト(バイト列そのまま)
-次の 1 個: window(通常補完は "offset total selected"、履歴は空)
+次の 1 個: window("offset total selected")
 次の 1 個: indicators(位置表示の各状態を改行で連結。省略時は空)
 ```
 
@@ -884,7 +884,7 @@ NUL(`\0`)終端フィールドの平坦列。数値は ASCII 10 進表記。順�
 `selected` は窓内の選択位置(0 は未選択)であり、`offset + P <= total`、`selected <= P`。
 `P = 0` と `total = 0` は同値で、0 件では offset / selected / L も 0。
 `selected = 0` のプランは offset も 0。3 値の上限は `9223372036854775807`。
-履歴はこの metadata を使わない。
+非空の履歴プランでは `selected >= 1`。
 `indicators` が非空なら通常補完の非空プランで L >= 2、ちょうど P+1 行を持つ。
 先頭は未選択時の空文字列、続く P 行は各位置の `(offset + p)/N` を width で切り詰めたテキスト。
 先頭以外の各文字列は非空で ASCII 数字と `/` だけからなる。
@@ -945,7 +945,8 @@ zsh は選択変更時に最終行を対応する文字列へ置き換えるだ�
 - **セルの表示テキストの決定規則**: `d` があれば `d`、なければ match-text
   (候補データの解釈規則。描画層の実装に依らない)。
 - `n` を持つ候補では、上記で決めたテキストの前に履歴イベント番号欄を付ける。
-  番号欄幅は `max(5, n を持つ全レイアウト対象候補の n の最大バイト長)` とし、
+  番号欄幅は `max(5, n を持つ全レイアウト対象候補の n の最大バイト長)` とする。
+  履歴の番号欄幅は表示窓内の候補から決める。
   `n` を ASCII スペースで右寄せした後に区切りの ASCII スペース 2 個を置く。
   `history-number` ハイライトは数字そのものだけを指し、左パディングと区切り空白は含めない。
   match ハイライトのオフセットは番号欄と区切りの分だけ移動する。
@@ -990,27 +991,22 @@ zsh は選択変更時に最終行を対応する文字列へ置き換えるだ�
 
 #### Navigation
 
-位置ごとに `next prev left right` の絶対遷移先(位置番号、または 0 = 未選択)を返す。
+位置ごとに `next prev left right` の四つの遷移を返す。遷移の表現は以下のとおり。
 
-- `next` = 位置 + 1。最終位置では、その方向に窓の外の続きがあるなら 0、なければ自己参照。
-- `prev` = 位置 - 1。位置 1 の `prev` は常に 0(窓の prev 側へ出る)。
-- `left` = 履歴一覧で窓の prev 側に続きがあるなら 0、なければ
-  `max(グループ先頭位置, p - grows)`。
-  `right` = `min(グループ末尾位置, p + grows)`
-  (`grows` は所属グループの行数。「Display Row Contents」節参照)。
-  単一列のグループ(`cols = 1`)で窓の外へ出ないとき、`grows` がグループのメンバー数に等しいため、
-  `left` はグループ先頭位置へ、`right` はグループ末尾位置へのジャンプになる
-  (一般式から導かれる帰結であり、特例ではない)。
-- 自己参照(遷移先 = 自分自身)は、このプランの中ではその方向へ進めないこと
-  (走査範囲の端、またはその方向に続きがないこと)を表す。
-  zsh は自己参照を no-op として扱う(規範)。
-- 遷移先 0 は、このプランの窓からその方向へ出ることを表す。
-  どのキーがどの遷移に対応するか、および 0 を受けたときの扱いは zsh 側の規範であり、
-  behavior.md「Selection and Keybindings」「History Menu」節が定める
-  (補完一覧は窓外移動で非同期 `completion` 再要求、全体先頭の `prev = 0` は選択解除。履歴一覧では端越えの `plan` 再要求、
-  または位置 1 かつ窓先頭でのメニュー消去)。
-- ナビゲーション表は profile に依らず同じ意味を持つ。
-  補完一覧の `left` / `right` は常に表示中の同じグループ内に留まり、スクロールしない。
+- 十進数 `1..P`: 窓内の選択位置。自己参照なら何もしない。
+- `0`: 通常補完の選択を解除する。
+- `close`: 履歴を閉じ、「History Menu」の条件に従って通常補完を再開する。
+- `@n`: 全一致候補順での位置 `n` を選ぶ再描画を要求する。`n` は canonical ASCII 10 進数で、
+  `1..total` のうち現在の窓外にある位置とする。
+
+`next` / `prev` は順に次 / 前の候補へ進む。窓内では位置番号を返し、続きが窓外にあれば `@n` を返す。
+全体末尾の `next` は自己参照。全体先頭の `prev` は通常補完なら `0`、履歴なら `close` とする。
+`left` / `right` はグループ内の行数ぶん移動し、グループの範囲でクランプする。
+単一列の履歴では表示中の最新 / 最古に移る。窓がずれている履歴の `left` は `@1` とする。
+
+zsh は受け取った遷移を実行する。窓内の移動に通信は不要で、再描画だけを通常補完は非同期の
+`completion`、履歴は期限付き同期の `plan` で送る。キーの写像は behavior.md
+「Selection and Keybindings」「History Menu」に従う。
 
 #### Insertion Text
 
@@ -1179,7 +1175,7 @@ zsh は一覧を消す。
   (最終フィールドの NUL 終端欠落、`L` / `P` / `H` が非負の数字列でない、
   総フィールド数が `6 + L + H + 3P` と一致しない、ハイライト・セル範囲・ナビゲーションの
   各タプルの要素数が不正、`role` が `match` / `heading` / `history-number` 以外、
-  位置・ナビゲーション値が `0..P` の範囲外、
+  位置が `0..P` の範囲外、`window` またはナビゲーション遷移が所定の形式や範囲を満たさない、
   ハイライト範囲・セル実テキスト範囲の `start + len` が listing text の文字数を超える)は、
   プラン全体を破棄して一覧を消し、worker セッションを終了する。
   同じ session の他の未完了要求も behavior.md「Worker Lifecycle」に従ってすべて破棄する。
@@ -1375,15 +1371,15 @@ typeset -g _ZRUSH_EXPECTED_BUILD_STAMP='<build-stamp>'
    worker は `ok` を返すとともに、同じ入力に対する `plan-ready` を送る。
    zsh は現在の `input_generation` に一致する `plan-ready` の描画プランを
    POSTDISPLAY / region_highlight に適用する。
-   以降の選択移動・確定は、プラン内のナビゲーション表・セル範囲・挿入テキストの配列引きだけで完結する
-   (要求の再送はしない)。
+   窓内の選択移動・確定には、プラン内のナビゲーション表・セル範囲・挿入テキストを使う。
+   窓外へ移動するときは `completion` を非同期で送る。
 6. 非選択での select-prev(既定 ↑): worker の history index が同期済みなら、
-  history profile の `plan`(`offset = 0`)だけを同期交換で送って、返ったプランを同じように適用する。
+  history profile の `plan`(`offset = 0`、`selected = 1`)だけを同期交換で送って、返ったプランを適用する。
    index が未初期化または dirty なら、zsh がメモリ上の履歴から payload を合成し、
    `history-snapshot` と `plan` を同じ同期交換で連送する
    (fork も compsys も介さない。behavior.md「History Menu」節)。
-   表示中にナビ表が遷移先 0 を返したとき、zsh はメニューを開き直さず、同じ generation の
-   `plan` を新しい `offset` で同期再要求して適用する。
+   表示中にナビ表が `@n` を返したとき、zsh はメニューを開き直さず、同じ generation の
+   `plan` を現在の `offset` と `selected = n` で同期再要求して適用する。
 7. コマンド確定後のプロンプトごと: index が同期済みで、直前のコマンドが 1 件の追記として説明できる場合、
    zsh はその 1 件を `history-append` で送る(worker を起動することはない)。
    説明できない変化を見つけた場合は index を dirty とし、次の履歴メニュー操作で作り直す。

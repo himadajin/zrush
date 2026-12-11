@@ -448,16 +448,14 @@ impl Session {
             .ok_or(b"unknown-generation".as_slice())?;
         let params = plan::Params {
             offset,
+            selected,
             rows,
             width,
             ..input.params.clone()
         };
-        Ok(plan::compute_selected(
-            &params,
-            stored,
-            &|path| is_dir_from(&input.cwd, path),
-            selected,
-        ))
+        Ok(plan::compute(&params, stored, &|path| {
+            is_dir_from(&input.cwd, path)
+        }))
     }
 
     fn history_plan(
@@ -787,8 +785,8 @@ fn parse_completion(fields: Vec<Vec<u8>>) -> Option<Request> {
         <[Vec<u8>; 7]>::try_from(fields).ok()?;
     Some(Request::Completion {
         input_generation: parse_identifier(&input_generation)?,
-        offset: usize::try_from(parse_reference(&offset)?).ok()?,
-        selected: parse_positive_usize(&selected)?,
+        offset: parse_position(&offset)?,
+        selected: parse_selection(&selected)?,
         rows: parse_positive_usize(&rows)?,
         width: parse_positive_usize(&width)?,
     })
@@ -897,13 +895,15 @@ fn parse_plan(fields: Vec<Vec<u8>>) -> Option<Request> {
         width,
         history_limit,
         offset,
-    ] = <[Vec<u8>; 10]>::try_from(fields).ok()?;
+        selected,
+    ] = <[Vec<u8>; 11]>::try_from(fields).ok()?;
 
     Some(Request::Plan {
         generation: parse_identifier(&generation)?,
         history_limit: usize::try_from(parse_identifier(&history_limit)?).unwrap_or(usize::MAX),
         params: plan::Params {
-            offset: parse_nonneg_usize(&offset)?,
+            offset: parse_position(&offset)?,
+            selected: parse_selection(&selected)?,
             ..parse_layout_params(Producer::History, query, &mode, &smart_case, &rows, &width)?
         },
     })
@@ -926,6 +926,7 @@ fn parse_layout_params(
         width: parse_positive_usize(width)?,
         trailing_space: false,
         offset: 0,
+        selected: 0,
     })
 }
 
@@ -970,8 +971,12 @@ fn parse_positive_usize(value: &[u8]) -> Option<usize> {
     usize::try_from(parsed).ok().filter(|number| *number > 0)
 }
 
-fn parse_nonneg_usize(value: &[u8]) -> Option<usize> {
-    usize::try_from(parse_canonical_u64(value)?).ok()
+fn parse_position(value: &[u8]) -> Option<usize> {
+    usize::try_from(parse_reference(value)?).ok()
+}
+
+fn parse_selection(value: &[u8]) -> Option<usize> {
+    usize::try_from(parse_identifier(value)?).ok()
 }
 
 fn is_build_stamp(value: &[u8]) -> bool {
@@ -1357,6 +1362,7 @@ mod tests {
             b"40",
             history_limit,
             offset,
+            b"1",
         ]
     }
 
@@ -2321,26 +2327,46 @@ mod tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn completion_and_history_plan_keep_distinct_offset_ranges() {
-        for (offset, completion_valid, plan_valid) in [
-            (b"0".as_slice(), true, true),
-            (b"9223372036854775807", true, true),
-            (b"9223372036854775808", false, true),
-            (b"18446744073709551615", false, true),
-            (b"18446744073709551616", false, false),
+    fn completion_and_history_plan_share_offset_range() {
+        for (offset, valid) in [
+            (b"0".as_slice(), true),
+            (b"9223372036854775807", true),
+            (b"9223372036854775808", false),
+            (b"18446744073709551615", false),
+            (b"18446744073709551616", false),
         ] {
             let decoded = session(&[
                 pending_input(b"7"),
                 message(&[b"completion", b"1", b"7", offset, b"1", b"3", b"6"]),
                 message(&history_plan_request_at(b"2", b"9", b"5000", offset)),
             ]);
-            for (id, valid) in [(b"1".as_slice(), completion_valid), (b"2", plan_valid)] {
+            for id in [b"1".as_slice(), b"2"] {
                 let code = if valid {
                     b"unknown-generation".as_slice()
                 } else {
                     b"invalid-request"
                 };
                 assert_eq!(reply(&decoded, id), error(id, code), "{offset:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn replans_require_a_positive_canonical_selection() {
+        for selected in [b"".as_slice(), b"0", b"01", b"9223372036854775808"] {
+            let mut history = plan_request(b"2", b"9");
+            history[10] = selected;
+            let decoded = session(&[
+                pending_input(b"7"),
+                message(&[b"completion", b"1", b"7", b"0", selected, b"3", b"6"]),
+                message(&history),
+            ]);
+            for id in [b"1", b"2"] {
+                assert_eq!(
+                    reply(&decoded, id),
+                    error(id, b"invalid-request"),
+                    "{selected:?}"
+                );
             }
         }
     }
@@ -2490,10 +2516,10 @@ mod tests {
         for value in [b"".as_slice(), b"0", b"01", b"+1", b"-1", b" 1"] {
             assert_eq!(parse_positive_usize(value), None, "{value:?}");
         }
-        assert_eq!(parse_nonneg_usize(b"0"), Some(0));
-        assert_eq!(parse_nonneg_usize(b"3"), Some(3));
+        assert_eq!(parse_position(b"0"), Some(0));
+        assert_eq!(parse_position(b"3"), Some(3));
         for value in [b"".as_slice(), b"00", b"01", b"+1", b"-1", b" 0"] {
-            assert_eq!(parse_nonneg_usize(value), None, "{value:?}");
+            assert_eq!(parse_position(value), None, "{value:?}");
         }
         // The reserved `0` is a notification's alone.
         assert_eq!(parse_reference(b"0"), Some(0));
@@ -2671,15 +2697,15 @@ mod tests {
         let p = wire::parse(body(&reply(&decoded, b"2"))).unwrap();
         assert_eq!(
             p.window,
-            Some(wire::Window {
+            wire::Window {
                 offset: 18,
                 total: 30,
                 selected: 2
-            })
+            }
         );
         assert_eq!(p.inserts[1], b"item20 ");
         let p = wire::parse(body(&reply(&decoded, b"3"))).unwrap();
-        assert_eq!(p.window.unwrap().selected, 1);
+        assert_eq!(p.window.selected, 1);
         assert_eq!(events(&decoded).len(), 1);
     }
 

@@ -285,7 +285,7 @@ unset ZDOTDIR
         for mode in timeout late ready; do
           WAITS=0 ACKS=0 READS=0 FAILURES=0
           history_deadline=$(( EPOCHREALTIME + 5.0 ))
-          _zrush_request_plan_sync "$history_deadline" query
+          _zrush_request_plan_sync "$history_deadline" query 0 1
           history_status=$?
           eq "history wait uses the supplied deadline" "$wait_deadline" "$history_deadline"
           if [[ $mode == ready ]]; then
@@ -1056,7 +1056,7 @@ unset ZDOTDIR
   _zrush_sync_target=3 _zrush_sync_done=0 _zrush_sync_ok=0
   _zrush_encode_message ok 1 ''; typeset -g NAMESPACE_OK=$REPLY
   _zrush_encode_message ok 2 ''; typeset -g SNAPSHOT_OK=$REPLY
-  _zrush_encode_message ok 3 $'\0'"0"$'\0'"0"$'\0'"0"$'\0\0\0'; typeset -g TARGET=$REPLY
+  _zrush_encode_message ok 3 $'\0'"0"$'\0'"0"$'\0'"0"$'\0'"0 0 0"$'\0\0'; typeset -g TARGET=$REPLY
   _zrush_encode_message error 4 invalid-request; typeset -g TRAILING=$REPLY
   _zrush_worker_rx=$NAMESPACE_OK$SNAPSHOT_OK$TARGET$TRAILING
   _zrush_worker_read sync $(( EPOCHREALTIME + 1.0 )); typeset -gi sync_st=$?

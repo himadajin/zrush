@@ -244,10 +244,14 @@ fn run_vector_raw(path: &Path) -> std::process::Output {
             value("--width").into_vec(),
             history_limit.into_vec(),
             offset.into_vec(),
+            match value("--selected") {
+                selected if selected.is_empty() => b"1".to_vec(),
+                selected => selected.into_vec(),
+            },
         ];
         match value("--plan-shape").as_bytes() {
             b"missing-offset" => {
-                plan_fields.pop();
+                plan_fields.remove(9);
             }
             b"missing-query" => {
                 plan_fields.remove(3);

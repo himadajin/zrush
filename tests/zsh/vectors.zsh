@@ -204,7 +204,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
     "${(@)rows}" "$#_zrush_plan_hl" \
     "${(@)_zrush_plan_hl}" "${(@)_zrush_plan_cells}" \
     "${(@)_zrush_plan_nav}" "${(@)_zrush_plan_insert}" \
-    "$_zrush_plan_window" "${(pj:\n:)_zrush_plan_indicators}"
+    "$_zrush_plan_offset $_zrush_plan_total $_zrush_plan_selection" "${(pj:\n:)_zrush_plan_indicators}"
   do
     o+="$field"$'\0'
   done

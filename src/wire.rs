@@ -87,11 +87,11 @@ pub struct Plan {
     pub cells: Vec<(usize, usize)>,
     pub navigation: Vec<Navigation>,
     pub inserts: Vec<Vec<u8>>,
-    pub window: Option<Window>,
+    pub window: Window,
     pub indicators: Vec<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Window {
     pub offset: usize,
     pub total: usize,
@@ -136,10 +136,30 @@ pub struct Highlight {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Navigation {
-    pub next: usize,
-    pub prev: usize,
-    pub left: usize,
-    pub right: usize,
+    pub next: Transition,
+    pub prev: Transition,
+    pub left: Transition,
+    pub right: Transition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transition {
+    Select(usize),
+    #[default]
+    Deselect,
+    Close,
+    Replan(usize),
+}
+
+impl fmt::Display for Transition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Select(pos) => write!(f, "{pos}"),
+            Self::Deselect => f.write_str("0"),
+            Self::Close => f.write_str("close"),
+            Self::Replan(target) => write!(f, "@{target}"),
+        }
+    }
 }
 
 /// Flatten a computed plan into the render-plan wire format. Internal spans
@@ -186,10 +206,13 @@ pub(crate) fn serialize(
     for text in insert_texts {
         push_bytes(&mut out, text);
     }
-    let window = plan
-        .window
-        .map(|w| format!("{} {} {}", w.offset, w.total, w.selected));
-    push_bytes(&mut out, window.as_deref().unwrap_or("").as_bytes());
+    let Window {
+        offset,
+        total,
+        selected,
+    } = plan.window;
+    let _ = write!(out, "{offset} {total} {selected}");
+    out.push(0);
     push_bytes(&mut out, &plan.indicators.join(&b'\n'));
 
     out
@@ -364,8 +387,7 @@ pub fn parse(output: &[u8]) -> Result<Plan, Error> {
             .collect()
     };
     if !indicators.is_empty()
-        && (window.is_none()
-            || p == 0
+        && (p == 0
             || l < 2
             || indicators.len() != p + 1
             || !indicators[0].is_empty()
@@ -394,7 +416,7 @@ pub fn parse(output: &[u8]) -> Result<Plan, Error> {
     let cell_rows = if indicators.is_empty() {
         &rows[..]
     } else {
-        if rows.last() != window.as_ref().and_then(|w| indicators.get(w.selected)) {
+        if rows.last() != indicators.get(window.selected) {
             return Err(Error::InvalidTuple {
                 field: "indicator row",
                 value: rows.last().cloned().unwrap_or_default(),
@@ -420,7 +442,7 @@ pub fn parse(output: &[u8]) -> Result<Plan, Error> {
 
     let mut navigation = Vec::with_capacity(p);
     for field in &fields[index..index + p] {
-        navigation.push(parse_navigation(field, p)?);
+        navigation.push(parse_navigation(field, p, window)?);
     }
     index += p;
 
@@ -441,10 +463,7 @@ pub fn parse(output: &[u8]) -> Result<Plan, Error> {
     })
 }
 
-fn parse_window(value: &[u8], positions: usize, lines: usize) -> Result<Option<Window>, Error> {
-    if value.is_empty() {
-        return Ok(None);
-    }
+fn parse_window(value: &[u8], positions: usize, lines: usize) -> Result<Window, Error> {
     let invalid = || Error::InvalidTuple {
         field: "window",
         value: value.to_vec(),
@@ -469,11 +488,11 @@ fn parse_window(value: &[u8], positions: usize, lines: usize) -> Result<Option<W
     {
         return Err(invalid());
     }
-    Ok(Some(Window {
+    Ok(Window {
         offset,
         total,
         selected,
-    }))
+    })
 }
 
 fn count(value: &[u8], field: &'static str) -> Result<usize, Error> {
@@ -557,39 +576,49 @@ fn parse_pair(
     Ok((start, len))
 }
 
-fn parse_navigation(value: &[u8], positions: usize) -> Result<Navigation, Error> {
+fn parse_navigation(value: &[u8], positions: usize, window: Window) -> Result<Navigation, Error> {
     let parts = tuple_parts(value);
-    if parts.len() != 4 {
+    let [next, prev, left, right] = parts.as_slice() else {
         return Err(Error::InvalidTuple {
             field: "navigation",
             value: value.to_vec(),
         });
-    }
-    let values = [
-        count(parts[0], "nav next")?,
-        count(parts[1], "nav prev")?,
-        count(parts[2], "nav left")?,
-        count(parts[3], "nav right")?,
-    ];
-    for (field, value) in [
-        ("nav next", values[0]),
-        ("nav prev", values[1]),
-        ("nav left", values[2]),
-        ("nav right", values[3]),
-    ] {
-        if value > positions {
-            return Err(Error::OutOfRange {
+    };
+    let parse = |token: &[u8], field| {
+        if token == b"close" {
+            return Ok(Transition::Close);
+        }
+        if let Some(target) = token.strip_prefix(b"@") {
+            let target = parse_canonical_u64(target)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| {
+                    n > 0
+                        && n <= window.total
+                        && (n <= window.offset || n > window.offset + positions)
+                });
+            return target
+                .map(Transition::Replan)
+                .ok_or_else(|| Error::InvalidTuple {
+                    field,
+                    value: token.to_vec(),
+                });
+        }
+        let pos = count(token, field)?;
+        match pos {
+            0 => Ok(Transition::Deselect),
+            pos if pos <= positions => Ok(Transition::Select(pos)),
+            value => Err(Error::OutOfRange {
                 field,
                 value,
                 max: positions,
-            });
+            }),
         }
-    }
+    };
     Ok(Navigation {
-        next: values[0],
-        prev: values[1],
-        left: values[2],
-        right: values[3],
+        next: parse(next, "nav next")?,
+        prev: parse(prev, "nav prev")?,
+        left: parse(left, "nav left")?,
+        right: parse(right, "nav right")?,
     })
 }
 
@@ -621,7 +650,12 @@ mod tests {
             output.extend_from_slice(value);
             output.push(0);
         }
-        output.extend_from_slice(b"\0\0");
+        let window = if values.get(2) == Some(&b"1".as_slice()) {
+            b"0 1 0\0\0"
+        } else {
+            b"0 0 0\0\0"
+        };
+        output.extend_from_slice(window);
         output
     }
 
@@ -968,7 +1002,7 @@ mod tests {
     #[test]
     fn zero_match_form_is_accepted() {
         assert_eq!(
-            parse(b"\0\x30\0\x30\0\x30\0\0\0"),
+            parse(b"\0\x30\0\x30\0\x30\x000 0 0\0\0"),
             Ok(Plan {
                 common_prefix: Vec::new(),
                 rows: Vec::new(),
@@ -976,7 +1010,7 @@ mod tests {
                 cells: Vec::new(),
                 navigation: Vec::new(),
                 inserts: Vec::new(),
-                window: None,
+                window: Window::default(),
                 indicators: Vec::new(),
             })
         );
