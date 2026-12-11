@@ -435,6 +435,28 @@ fn the_history_menu_scrolls_past_the_row_budget() {
     );
 }
 
+#[test]
+fn history_scroll_after_shrinking_keeps_the_adjacent_target() {
+    let mut host = Host::boot_history();
+    host.press(keys::UP);
+    host.press(keys::RIGHT);
+    assert_eq!(
+        host.listing_kind("before shrinking the history window"),
+        "kind=history sel=10 listing=1 npos=10"
+    );
+
+    host.resize(80, 6);
+    let scrolled = host.log_count("history: scrolled");
+    host.press(keys::UP);
+    assert!(host.wait_log("history: scrolled", scrolled, Duration::from_secs(3)));
+    assert_eq!(
+        host.listing_kind("after scrolling the smaller history window"),
+        "kind=history sel=5 listing=1 npos=5"
+    );
+    host.press(keys::ENTER);
+    host.assert_buffer("echo mid1", "Up selected the next older history entry");
+}
+
 fn listing_rows(host: &mut Host, label: &str) -> Vec<String> {
     let post = host.postdisplay(label);
     let listing = post.strip_prefix('\n').unwrap_or(&post);

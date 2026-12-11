@@ -19,10 +19,11 @@ Two flags select what the session does with `payload` rather than what the `plan
 |---|---|
 | `--source` | the write kind: `store` (the default: slot `live`), `history` (`history-snapshot`), or `history-append` |
 | `--history-limit` | the `plan`'s scan bound over the history index; omitted, it is the `[history].limit` default of `5000` |
-| `--offset` | the `plan`'s window start over the ranked matches; omitted, it is `0` |
+| `--offset` | the current window start over the ranked matches; omitted, it is `0` |
+| `--selected` | target in the ranked matches, 1-based; defaults to `1` for history |
 
 An `append` file adds a `history-append` (request_id 2, generation 2) between the write and the `plan`, so a vector can fix how appended records order and dedup against the snapshot's.
-`history_limit` and `offset` are mandatory only on the history `plan`; the runner supplies the defaults above when a vector omits those flags. Completion vectors use `--trailing-space` on their `input` notification instead.
+`history_limit` is specific to the history `plan`. Both `plan` and `completion` requests carry `offset` and `selected`; the runner supplies defaults where listed. Completion vectors use `--trailing-space` on their `input` notification instead.
 
 Reject vectors expect that session to answer with a terminal response per request, exactly one of which is an `error`.
 A candidate-stream framing violation fails the write with `invalid-payload`, and a `history-append` against the uninitialized index fails it with `unknown-generation`; either leaves no generation for the `plan` to reference (`unknown-generation`).

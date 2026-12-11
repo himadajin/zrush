@@ -8,7 +8,6 @@
 
 use crate::matching::{Mode, QueryMatcher, Tier};
 use crate::record::Candidates;
-use crate::span::CharSpan;
 use crate::{insert, layout, ranking, record, wire};
 
 /// Snapshot of a plan request's scalar fields; producer selects result
@@ -23,6 +22,7 @@ pub(crate) struct Params {
     pub width: usize,
     pub trailing_space: bool,
     pub offset: usize,
+    pub selected: usize,
 }
 
 /// Producer profile policy selected by the request.
@@ -55,15 +55,6 @@ pub(crate) fn compute(
     source: &dyn Candidates,
     is_dir: &dyn Fn(&[u8]) -> bool,
 ) -> Vec<u8> {
-    compute_selected(params, source, is_dir, 0)
-}
-
-pub(crate) fn compute_selected(
-    params: &Params,
-    source: &dyn Candidates,
-    is_dir: &dyn Fn(&[u8]) -> bool,
-    selected: usize,
-) -> Vec<u8> {
     let batches = source.batches();
 
     let mut qm = QueryMatcher::new(&params.query, params.mode, params.smart_case);
@@ -90,50 +81,23 @@ pub(crate) fn compute_selected(
     }
     let common_prefix = crate::matching::common_prefix(prefix_texts.into_iter());
 
-    let style = params.producer.layout_style();
     let ranked = ranking::rank(&matched, params.producer.order());
-    let (ranked, more_prev, more_next) = match params.producer {
-        Producer::History => history_window(ranked, params.offset, params.rows),
-        Producer::Compsys => (ranked, false, false),
-    };
     let candidates: Vec<record::Candidate<'_>> = ranked
         .iter()
         .map(|&(idx, _)| source.candidate(idx))
         .collect();
-    // spans() is a second pass by design (matching.rs docs): only run it
-    // on the ranked subset that actually reaches layout, and derive it
-    // from the hit that candidate was already classified by.
-    let spans: Vec<Vec<CharSpan>> = candidates
-        .iter()
-        .zip(&ranked)
-        .map(|(c, &(_, hit))| qm.spans(c.match_text(), hit))
-        .collect();
-
-    // Producer-specific display preprocessing belongs here, before layout
-    // applies grouping, geometry, offsets, and navigation. Build sources for
-    // every ranked candidate because group widths are based on full group
-    // membership, even when the row budget later drops some positions.
-    let sources = compose_cell_sources(&candidates);
-
-    let options = layout::Options {
-        row_budget: params.rows,
-        width: params.width,
-        style,
-        more_prev,
-        more_next,
-    };
-    let built = match params.producer {
-        Producer::Compsys => layout::build_completion(
-            &candidates,
-            &batches,
-            &sources,
-            &spans,
-            options,
-            params.offset,
-            selected,
-        ),
-        Producer::History => layout::build(&candidates, &batches, &sources, &spans, options),
-    };
+    let built = layout::build(
+        &candidates,
+        &batches,
+        layout::Options {
+            row_budget: params.rows,
+            width: params.width,
+            style: params.producer.layout_style(),
+            offset: params.offset,
+            selected: params.selected,
+        },
+        |idx| qm.spans(candidates[idx].match_text(), ranked[idx].1),
+    );
 
     // Insertion text, and thus the `-f` stat, is built only for the
     // positions layout actually kept -- never the full ranked/matched set.
@@ -150,66 +114,10 @@ pub(crate) fn compute_selected(
     wire::serialize(common_prefix, &built, &insert_texts)
 }
 
-/// Slide a rows-tall window over the ranked history matches
-/// (cli-protocol.md "Requests and Responses" `offset`, behavior.md "History Menu").
-fn history_window<T: Clone>(ranked: Vec<T>, offset: usize, rows: usize) -> (Vec<T>, bool, bool) {
-    let total = ranked.len();
-    let offset = offset.min(total.saturating_sub(rows));
-    let end = offset.saturating_add(rows).min(total);
-    let more_prev = offset > 0;
-    let more_next = end < total;
-    (ranked[offset..end].to_vec(), more_prev, more_next)
-}
-
-/// Compose the display source for every candidate before the layout phase.
-///
-/// The history profile's event-number field is display-only and uses one
-/// shared width across all numbered candidates. `match_offset` is optional so
-/// layout can distinguish match-text cells from `d` display-text cells
-/// without inspecting producer-specific candidate fields.
-pub(crate) fn compose_cell_sources(
-    candidates: &[record::Candidate<'_>],
-) -> Vec<layout::CellSource> {
-    let number_width = candidates
-        .iter()
-        .filter_map(|candidate| candidate.n.map(<[u8]>::len))
-        .max()
-        .map(|width| width.max(5));
-
-    candidates
-        .iter()
-        .map(|candidate| {
-            let base =
-                layout::normalize_control_bytes(candidate.d.unwrap_or(candidate.match_text()));
-            let matchable = candidate.d.is_none();
-            let Some(number) = candidate.n else {
-                return layout::CellSource {
-                    text: base.into_owned(),
-                    number_range: None,
-                    match_offset: matchable.then_some(0),
-                };
-            };
-
-            let width = number_width.expect("a numbered candidate establishes number width");
-            let padding = width - number.len();
-            let mut text = Vec::with_capacity(width + 2 + base.len());
-            text.resize(padding, b' ');
-            text.extend_from_slice(number);
-            text.extend_from_slice(b"  ");
-            text.extend_from_slice(&base);
-
-            layout::CellSource {
-                text,
-                number_range: Some(CharSpan::new(padding, padding + number.len())),
-                match_offset: matchable.then_some(width + 2),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Transition;
     use proptest::prelude::*;
 
     #[derive(Debug)]
@@ -320,6 +228,7 @@ mod tests {
                 width,
                 trailing_space,
                 offset: 0,
+                selected: 0,
             };
             let stdin = capture.payload();
             let output = run(&params, &stdin, &no_dir).expect("generated payload is framed");
@@ -380,6 +289,7 @@ mod tests {
                 width,
                 trailing_space: false,
                 offset: 0,
+                selected: 1,
             };
             let output = compute(&params, &index.window(limit), &no_dir);
             let parsed = wire::parse(&output);
@@ -401,6 +311,7 @@ mod tests {
             width,
             trailing_space,
             offset: 0,
+            selected: 0,
         }
     }
 
@@ -408,6 +319,7 @@ mod tests {
     fn history_params(query: &str, mode: Mode, rows: usize, width: usize) -> Params {
         Params {
             producer: Producer::History,
+            selected: 1,
             ..params(query, mode, rows, width, false)
         }
     }
@@ -938,10 +850,10 @@ mod tests {
             vec![b"newer ".to_vec(), b"newest".to_vec()]
         );
         assert_eq!(p.inserts, vec![b"newest".to_vec(), b"newer".to_vec()]);
-        assert_eq!(p.navigation[0].prev, 0);
-        assert_eq!(p.navigation[0].left, 1);
-        assert_eq!(p.navigation[1].next, 0);
-        assert_eq!(p.navigation[1].left, 1);
+        assert_eq!(p.navigation[0].prev, Transition::Close);
+        assert_eq!(p.navigation[0].left, Transition::Select(1));
+        assert_eq!(p.navigation[1].next, Transition::Replan(3));
+        assert_eq!(p.navigation[1].left, Transition::Select(1));
     }
 
     #[test]
@@ -954,6 +866,7 @@ mod tests {
         let out = run(
             &Params {
                 offset: 1,
+                selected: 3,
                 ..history_params("", Mode::Typo, 2, 80)
             },
             &stdin,
@@ -966,14 +879,15 @@ mod tests {
             vec![b"older".to_vec(), b"newer".to_vec()]
         );
         assert_eq!(p.inserts, vec![b"newer".to_vec(), b"older".to_vec()]);
-        assert_eq!(p.navigation[0].prev, 0);
-        assert_eq!(p.navigation[0].left, 0);
-        assert_eq!(p.navigation[1].next, 0);
-        assert_eq!(p.navigation[1].left, 0);
+        assert_eq!(p.navigation[0].prev, Transition::Replan(1));
+        assert_eq!(p.navigation[0].left, Transition::Replan(1));
+        assert_eq!(p.navigation[1].next, Transition::Replan(4));
+        assert_eq!(p.navigation[1].left, Transition::Replan(1));
 
         let out = run(
             &Params {
                 offset: 2,
+                selected: 4,
                 ..history_params("", Mode::Typo, 2, 80)
             },
             &stdin,
@@ -986,13 +900,14 @@ mod tests {
             vec![b"oldest".to_vec(), b"older ".to_vec()]
         );
         assert_eq!(p.inserts, vec![b"older".to_vec(), b"oldest".to_vec()]);
-        assert_eq!(p.navigation[0].left, 0);
-        assert_eq!(p.navigation[1].next, 2);
-        assert_eq!(p.navigation[1].left, 0);
+        assert_eq!(p.navigation[0].left, Transition::Replan(1));
+        assert_eq!(p.navigation[1].next, Transition::Select(2));
+        assert_eq!(p.navigation[1].left, Transition::Replan(1));
 
         let out = run(
             &Params {
                 offset: 99,
+                selected: 99,
                 ..history_params("", Mode::Typo, 2, 80)
             },
             &stdin,
@@ -1080,7 +995,8 @@ mod tests {
         let source = record::parse(payload.to_vec()).unwrap();
         let mut options = params("", Mode::Prefix, rows, width, false);
         options.offset = offset;
-        parse_wire(&compute_selected(&options, &source, &no_dir, selected))
+        options.selected = selected;
+        parse_wire(&compute(&options, &source, &no_dir))
     }
 
     #[test]
@@ -1093,7 +1009,7 @@ mod tests {
             let mut offset = 0;
             for target in (1..=100).chain((1..100).rev()) {
                 let plan = completion(&payload, rows, width, offset, target);
-                let window = plan.window.unwrap();
+                let window = plan.window;
                 assert_eq!(window.total, 100);
                 assert_eq!(window.offset + window.selected, target);
                 assert_eq!(
@@ -1110,7 +1026,10 @@ mod tests {
                     );
                 }
                 if target == 100 {
-                    assert_eq!(plan.navigation[window.selected - 1].next, window.selected);
+                    assert_eq!(
+                        plan.navigation[window.selected - 1].next,
+                        Transition::Select(window.selected)
+                    );
                 }
                 offset = window.offset;
             }
@@ -1128,13 +1047,13 @@ mod tests {
         assert_eq!(candidate_rows(&first), [b"1  4", b"2  5", b"3  6"]);
         let next = completion(&payload, 4, 4, 0, 7);
         assert_eq!(candidate_rows(&next), [b"2  5", b"3  6", b"4  7"]);
-        assert_eq!(next.window.unwrap().offset, 1);
-        assert_eq!(next.navigation[0].left, 1);
-        assert_eq!(next.navigation[5].right, 6);
+        assert_eq!(next.window.offset, 1);
+        assert_eq!(next.navigation[0].left, Transition::Select(1));
+        assert_eq!(next.navigation[5].right, Transition::Select(6));
         let back = completion(&payload, 4, 4, 1, 6);
         assert_eq!(candidate_rows(&back), candidate_rows(&next));
-        assert_eq!(back.window.unwrap().selected, 5);
-        assert_eq!(completion(&payload, 4, 4, 1, 1).window.unwrap().offset, 0);
+        assert_eq!(back.window.selected, 5);
+        assert_eq!(completion(&payload, 4, 4, 1, 1).window.offset, 0);
     }
 
     #[test]
@@ -1149,7 +1068,7 @@ mod tests {
         let first = completion(&payload, 5, 3, 0, 3);
         assert_eq!(first.inserts, [b"a1", b"a2", b"a3"]);
         let next = completion(&payload, 5, 3, 0, 4);
-        assert_eq!(next.window.unwrap().offset, 2);
+        assert_eq!(next.window.offset, 2);
         assert_eq!(
             candidate_rows(&next),
             [
@@ -1183,7 +1102,7 @@ mod tests {
         let empty = completion(b"", 2, 10, 0, 0);
         assert!(empty.rows.is_empty());
         assert!(empty.indicators.is_empty());
-        assert_eq!(empty.window.unwrap().total, 0);
+        assert_eq!(empty.window.total, 0);
         let all = completion(&[header(&[]), word("only")].concat(), 10, 80, 0, 0);
         assert!(all.indicators.is_empty());
         assert_eq!(all.inserts.len(), 1);
@@ -1217,18 +1136,18 @@ mod tests {
             assert!(plan.indicators.is_empty());
             assert_eq!(plan.rows.len(), 4);
             assert_eq!(plan.inserts.len(), 4);
-            assert_eq!(plan.window.unwrap().selected, selected);
+            assert_eq!(plan.window.selected, selected);
         }
         let overflow = completion(&payload, 3, 5, 0, 4);
         assert_eq!(overflow.rows.last().unwrap(), b"4/4");
-        let offset = overflow.window.unwrap().offset;
+        let offset = overflow.window.offset;
         assert!(offset > 0);
         for (rows, width) in [(4, 5), (2, 12)] {
             let resized = completion(&payload, rows, width, offset, 4);
             assert!(resized.indicators.is_empty());
             assert_eq!(resized.inserts.len(), 4);
-            assert_eq!(resized.window.unwrap().offset, 0);
-            assert_eq!(resized.window.unwrap().selected, 4);
+            assert_eq!(resized.window.offset, 0);
+            assert_eq!(resized.window.selected, 4);
         }
     }
 }

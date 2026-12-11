@@ -10,9 +10,9 @@ history-number 1 23 3\0
 match 1 33 2\0
 21 20\0
 0 17\0
-2 0 1 2\0
+2 close 1 2\0
 2 1 1 2\0
 echo gh issue\0
 gh pr view\0
-\0
+0 2 1\0
 \0

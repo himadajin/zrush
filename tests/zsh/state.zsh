@@ -653,16 +653,16 @@ unset ZDOTDIR
       [[ $sf[1] == history-snapshot && $sf[3] == $snap_gen && $sf[4] == $'b\1\0w\1ls\2n\17\0' ]] || hist_wire=0
       [[ ${_zrush_worker_pending[$sf[2]]} == "history-snapshot $snap_gen" ]] || hist_wire=0
       # The query behind it: the whole buffer as the query, the configured
-      # history_limit, and offset 0. The history profile fixes the other fields.
-      _zrush_request_plan $snap_gen 'ls -l' 0 || hist_wire=0
+      # history_limit, and the initial window and selection.
+      _zrush_request_plan $snap_gen 'ls -l' 0 1 || hist_wire=0
       wire_fields "$_zrush_worker_txq[2]" && pf=( "${(@)reply}" ) || hist_wire=0
-      (( $#pf == 10 )) || hist_wire=0
+      (( $#pf == 11 )) || hist_wire=0
       [[ $pf[1] == plan && $pf[3] == $snap_gen && $pf[4] == 'ls -l' \
-         && $pf[9] == 1234 && $pf[10] == 0 ]] || hist_wire=0
+         && $pf[9] == 1234 && $pf[10] == 0 && $pf[11] == 1 ]] || hist_wire=0
       [[ ${_zrush_worker_pending[$pf[2]]} == plan ]] || hist_wire=0
-      _zrush_request_plan $snap_gen 'ls -l' 3 || hist_wire=0
+      _zrush_request_plan $snap_gen 'ls -l' 3 5 || hist_wire=0
       wire_fields "$_zrush_worker_txq[3]" && pf=( "${(@)reply}" ) || hist_wire=0
-      (( $#pf == 10 && pf[10] == 3 )) || hist_wire=0
+      (( $#pf == 11 && pf[10] == 3 && pf[11] == 5 )) || hist_wire=0
       if (( hist_wire )); then
         ok "history wiring: a snapshot frame and the history plan that reads it back"
       else

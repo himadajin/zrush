@@ -204,7 +204,6 @@ typeset -ga _zrush_plan_hl=()          # H entries, each "role pos start len"
 typeset -ga _zrush_plan_cells=()       # P entries, each "start len" (1-based by position)
 typeset -ga _zrush_plan_nav=()         # P entries, each "next prev left right"
 typeset -ga _zrush_plan_insert=()      # P entries, completed insertion text
-typeset -g  _zrush_plan_window=
 typeset -ga _zrush_plan_indicators=()
 typeset -gi _zrush_plan_total=0 _zrush_plan_selection=0
 typeset -gi _zrush_completion_pending=0 _zrush_completion_cursor=0
@@ -849,7 +848,7 @@ _zrush_rh_clear_syn() {
 # listing; callers that must also stop it call _zrush_input_invalidate first.
 _zrush_teardown() {
   _zrush_completion_reset
-  _zrush_plan_window= _zrush_plan_total=0 _zrush_plan_selection=0
+  _zrush_plan_total=0 _zrush_plan_selection=0
   _zrush_plan_indicators=()
   POSTDISPLAY=
   _zrush_rh_clear
@@ -2063,12 +2062,11 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
       (( id == _zrush_completion_pending )) && _zrush_completion_reset
       return 0
     fi
-    _zrush_parse_plan "$f[3]" && [[ -n $_zrush_plan_window ]] || {
+    _zrush_parse_plan "$f[3]" || {
       _zrush_worker_session_fail "malformed completion plan request_id=$id"
       return 1
     }
     _zrush_completion_pending=0
-    _zrush_selected=$_zrush_plan_selection
     _zrush_plan_kind=compsys
     _zrush_apply_plan
     _zlog "completion: scrolled offset=$_zrush_plan_offset total=$_zrush_plan_total selected=$_zrush_selected"
@@ -2081,13 +2079,16 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
   # either the one it is waiting for or a stale one it must leave the UI alone
   # for (behavior.md "History Menu").
   local old_text=$_zrush_plan_text old_cp=$_zrush_plan_cp old_kind=$_zrush_plan_kind
-  local old_window=$_zrush_plan_window
   local -i old_offset=$_zrush_plan_offset old_total=$_zrush_plan_total old_selection=$_zrush_plan_selection
   local -a old_indicators=( "${(@)_zrush_plan_indicators}" )
   local -i old_l=$_zrush_plan_nlines old_p=$_zrush_plan_npos
   local -a old_hl=( "${(@)_zrush_plan_hl}" ) old_cells=( "${(@)_zrush_plan_cells}" )
   local -a old_nav=( "${(@)_zrush_plan_nav}" ) old_insert=( "${(@)_zrush_plan_insert}" )
-  _zrush_parse_plan "$f[3]" || { _zrush_worker_session_fail "malformed render plan request_id=$id"; return 1 }
+  if ! _zrush_parse_plan "$f[3]" ||
+     (( (_zrush_plan_npos > 0 && _zrush_plan_selection == 0) || $#_zrush_plan_indicators )); then
+    _zrush_worker_session_fail "malformed render plan request_id=$id"
+    return 1
+  fi
   if (( id == _zrush_sync_target )) && _zrush_worker_deadline_expired "$deadline"; then
     _zrush_worker_session_fail "history deadline exceeded request_id=$id"
     return 1
@@ -2099,7 +2100,7 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
     _zrush_plan_kind=history
     _zrush_sync_done=1 _zrush_sync_ok=1
   else
-    _zrush_plan_window=$old_window _zrush_plan_offset=$old_offset
+    _zrush_plan_offset=$old_offset
     _zrush_plan_total=$old_total _zrush_plan_selection=$old_selection
     _zrush_plan_indicators=( "${(@)old_indicators}" )
     _zrush_plan_text=$old_text _zrush_plan_nlines=$old_l _zrush_plan_npos=$old_p
@@ -2184,7 +2185,6 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
     _zrush_worker_session_fail "malformed render plan input_generation=$gen"
     return 1
   }
-  _zrush_selected=$_zrush_plan_selection
   _zrush_plan_kind=compsys
   _zrush_settle_plan
   zle -R 2>/dev/null
@@ -2420,12 +2420,12 @@ _zrush_request_history() {  # kind payload [event] -> REPLY = candidate generati
 # The explicit query the history menu's synchronous exchange sends
 # (behavior.md "History Menu"). Listings that follow the input are made from
 # `input` notifications instead, so nothing else sends a `plan`.
-_zrush_request_plan() {  # candidate-generation query [offset]
+_zrush_request_plan() {  # candidate-generation query offset selected
   emulate -L zsh
   setopt localoptions typesetsilent no_monitor no_notify
   local -i gen=$1
   local query=$2
-  local -i offset=${3:-0}
+  local -i offset=$3 selected=$4
   (( !_zrush_worker_stopping && !_zrush_worker_runtime_tainted )) || return 1
   _zrush_worker_ensure_session || return 1
 
@@ -2436,7 +2436,7 @@ _zrush_request_plan() {  # candidate-generation query [offset]
   # policy are fixed by that path and do not appear on the wire.
   _zrush_worker_request plan plan "plan=history generation=$gen offset=$offset" \
     "$gen" "$query" "$ZRUSH_CFG_MODE" "$ZRUSH_CFG_SMART_CASE" "$rows" "$width" \
-    "$ZRUSH_CFG_HISTORY_LIMIT" "$offset" || return 1
+    "$ZRUSH_CFG_HISTORY_LIMIT" "$offset" "$selected" || return 1
   return 0
 }
 
@@ -2580,25 +2580,21 @@ _zrush_parse_plan() {  # $1=raw render-plan bytes
   (( idx += P ))
   (( idx + 1 == n )) || return 1
   local window=$f[idx] indicator_text=$f[idx+1]
-  local -i offset=0 total=0 selection=0
-  local -a win=() indicators=()
-  if [[ -n $window ]]; then
-    win=( ${=window} )
-    (( $#win == 3 )) || return 1
-    local number
-    for number in "${(@)win}"; do
-      [[ $number == 0 || ( $number == <-> && $number != 0* ) ]] || return 1
-    done
-    [[ $window == "$win[1] $win[2] $win[3]" ]] || return 1
-    _zrush_dec_le_all 9223372036854775807 "${(@)win}" || return 1
-    offset=$win[1] total=$win[2] selection=$win[3]
-    (( offset <= total && P <= total - offset && selection <= P )) || return 1
-    (( (P == 0) == (total == 0) )) || return 1
-    (( total != 0 || L == 0 )) || return 1
-    (( selection != 0 || offset == 0 )) || return 1
-  fi
+  local -a win=( ${=window} ) indicators=()
+  (( $#win == 3 )) || return 1
+  local number
+  for number in "${(@)win}"; do
+    [[ $number == 0 || ( $number == <-> && $number != 0* ) ]] || return 1
+  done
+  [[ $window == "$win[1] $win[2] $win[3]" ]] || return 1
+  _zrush_dec_le_all 9223372036854775807 "${(@)win}" || return 1
+  local -i offset=$win[1] total=$win[2] selection=$win[3]
+  (( offset <= total && P <= total - offset && selection <= P )) || return 1
+  (( (P == 0) == (total == 0) )) || return 1
+  (( total != 0 || L == 0 )) || return 1
+  (( selection != 0 || offset == 0 )) || return 1
   if [[ -n $indicator_text ]]; then
-    [[ -n $window ]] && (( P > 0 && L >= 2 )) || return 1
+    (( P > 0 && L >= 2 )) || return 1
     indicators=( "${(@ps:\n:)indicator_text}" )
     (( $#indicators == P + 1 )) || return 1
     [[ -z $indicators[1] ]] || return 1
@@ -2635,8 +2631,18 @@ _zrush_parse_plan() {  # $1=raw render-plan bytes
   for e in "${(@)navs}"; do
     tok=( ${=e} )
     (( $#tok == 4 )) || return 1
-    [[ $tok[1] == <-> && $tok[2] == <-> && $tok[3] == <-> && $tok[4] == <-> ]] || return 1
-    ranged+=( "${(@)tok}" )
+    for number in "${(@)tok}"; do
+      case $number in
+        close) ;;
+        @<->)
+          number=${number#@}
+          [[ $number != 0* ]] && _zrush_dec_le_all $total "$number" || return 1
+          (( number <= offset || number > offset + P )) || return 1
+          ;;
+        <->) ranged+=( "$number" ) ;;
+        *) return 1 ;;
+      esac
+    done
   done
   _zrush_dec_le_all $P "${(@)ranged}" || return 1
   # cli-protocol.md "Offset Rules": ranges stay inside the listing text.
@@ -2648,7 +2654,7 @@ _zrush_parse_plan() {  # $1=raw render-plan bytes
     (( offs[i] + offs[i+1] <= N )) || return 1
   done
 
-  _zrush_plan_window=$window _zrush_plan_offset=$offset
+  _zrush_plan_offset=$offset
   _zrush_plan_total=$total _zrush_plan_selection=$selection
   _zrush_plan_indicators=( "${(@)indicators}" )
   _zrush_plan_cp=$f[1]
@@ -2707,7 +2713,7 @@ _zrush_parse_highlight() {  # $1=raw buffer-highlight bytes
 # further computation (cli-protocol.md "Plan Application (zsh-Side Normative)").
 _zrush_apply_plan() {
   emulate -L zsh
-  (( _zrush_selected > _zrush_plan_npos )) && _zrush_selected=$_zrush_plan_npos
+  _zrush_selected=$_zrush_plan_selection
   if (( _zrush_plan_nlines > 0 )); then
     POSTDISPLAY=$'\n'$_zrush_plan_text
     _zrush_listing=1
@@ -2726,8 +2732,6 @@ _zrush_apply_plan() {
 # decoration is skipped for the selected cell and replaced by the selected
 # spec built from that position's cell range).
 _zrush_apply_indicator() {
-  [[ -n $_zrush_plan_window ]] || return 0
-  _zrush_plan_selection=$_zrush_selected
   if (( $#_zrush_plan_indicators )); then
     _zrush_plan_text=${_zrush_plan_text%$'\n'*}$'\n'$_zrush_plan_indicators[_zrush_selected+1]
     POSTDISPLAY=$'\n'$_zrush_plan_text
@@ -2917,14 +2921,14 @@ _zrush_hist_reconcile() {
   return 0
 }
 
-_zrush_request_plan_sync() {  # deadline query [offset]
+_zrush_request_plan_sync() {  # deadline query offset selected
   emulate -L zsh
   local -F deadline=$1
   local query=$2
-  local -i offset=${3:-0} gen=$_zrush_hist_gen
+  local -i offset=$3 selected=$4 gen=$_zrush_hist_gen
   # cli-protocol.md "history profile": trailing-space is always false, so the
   # inserted text is the history line verbatim.
-  _zrush_request_plan $gen "$query" $offset || return 1
+  _zrush_request_plan $gen "$query" $offset $selected || return 1
   local -i target=$REPLY
   _zlog "history: query request_id=$target generation=$gen offset=$offset limit=$ZRUSH_CFG_HISTORY_LIMIT"
   _zrush_sync_target=$target _zrush_sync_done=0 _zrush_sync_ok=0
@@ -3003,10 +3007,8 @@ _zrush_open_history_menu() {  # ZLE widget context
   # cli-protocol.md "history profile": the whole buffer is the query (the
   # sender strips NUL from --query).
   if (( _zrush_hist_gen > 0 )) &&
-     _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" 0 &&
+     _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" 0 1 &&
      (( _zrush_plan_npos > 0 )); then
-    _zrush_plan_offset=0
-    _zrush_selected=1
     _zrush_apply_plan
     _zlog "history: menu opened P=$_zrush_plan_npos"
     return 0
@@ -3236,75 +3238,52 @@ _zrush_select_start() {
   return 0
 }
 
-# Move the current selection using the last plan's navigation table
-# (cli-protocol.md "Navigation"). A self-referencing transition is a no-op.
-# Transition 0 leaves the current window in that direction: completions
-# deselect, a history listing replans or closes (behavior.md "History Menu").
-_zrush_select_dir() {  # $1=next|prev|left|right (navigation-table transition)
+# See cli-protocol.md "Navigation".
+_zrush_select_dir() {  # $1=next|prev|left|right
   emulate -L zsh
   local -i p=$_zrush_selected
   (( p >= 1 && p <= $#_zrush_plan_nav )) || return 0
-  local -a f=( ${=_zrush_plan_nav[p]} )   # next prev left right
-  local -i new
+  local -a f=( ${=_zrush_plan_nav[p]} )
+  local transition
   case $1 in
-    next)  new=$f[1] ;;
-    prev)  new=$f[2] ;;
-    left)  new=$f[3] ;;
-    right) new=$f[4] ;;
+    next)  transition=$f[1] ;;
+    prev)  transition=$f[2] ;;
+    left)  transition=$f[3] ;;
+    right) transition=$f[4] ;;
     *) return 0 ;;
   esac
-  (( new == p )) && return 0
-  if (( new == 0 )) && [[ $_zrush_plan_kind == history ]]; then
-    case $1 in
-      next) _zrush_history_replan $((_zrush_plan_offset + 1)) last ;;
-      prev)
-        if (( _zrush_plan_offset > 0 )); then
-          _zrush_history_replan $((_zrush_plan_offset - 1)) 1
-        else
-          _zlog "history: menu closed at position 1"
-          _zrush_teardown
-          _zrush_notify_input
-        fi
-        ;;
-      left) _zrush_history_replan 0 1 ;;
-      *) return 0 ;;
-    esac
-    return 0
-  fi
-  if (( new == 0 )) && [[ $_zrush_plan_kind == compsys ]] &&
-     [[ $1 == next || ( $1 == prev && $_zrush_plan_offset -gt 0 ) ]]; then
-    local -i target=$(( _zrush_plan_offset + p ))
-    [[ $1 == next ]] && (( ++target )) || (( --target ))
-    _zrush_completion_replan $target
-    return 0
-  fi
-  _zrush_selected=$new
-  _zrush_apply_highlights
-  _zlog "select: dir=$1 pos=$_zrush_selected"
+  case $transition in
+    close)
+      _zlog "history: menu closed at position 1"
+      _zrush_teardown
+      _zrush_notify_input
+      ;;
+    @*) _zrush_replan "${transition#@}" ;;
+    *)
+      (( transition == p )) && return 0
+      _zrush_selected=$transition
+      _zrush_apply_highlights
+      _zlog "select: dir=$1 pos=$_zrush_selected"
+      ;;
+  esac
   return 0
 }
 
-# Warm re-layout of an open history menu (behavior.md "History Menu").
-# Not an open: no snapshot, no input invalidation, same generation.
-_zrush_history_replan() {  # $1=offset $2=1|last
-  emulate -L zsh
-  local -i offset=$1
-  local sel=$2
+_zrush_replan() {  # global selection
+  if [[ $_zrush_plan_kind == compsys ]]; then
+    _zrush_completion_replan "$1"
+    return
+  fi
+  # See behavior.md "History Menu" for the warm exchange.
   local -F deadline=$(( EPOCHREALTIME + ${ZRUSH_HISTORY_DEADLINE_MS:-100} / 1000.0 ))
-  if ! _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" $offset ||
+  if ! _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" $_zrush_plan_offset "$1" ||
      (( _zrush_plan_npos < 1 )); then
     _zrush_teardown
-    _zlog "history: replan failed offset=$offset"
+    _zlog "history: replan failed target=$1"
     return 0
   fi
-  _zrush_plan_offset=$offset
-  if [[ $sel == last ]]; then
-    _zrush_selected=$_zrush_plan_npos
-  else
-    _zrush_selected=$sel
-  fi
   _zrush_apply_plan
-  _zlog "history: scrolled offset=$offset P=$_zrush_plan_npos sel=$_zrush_selected"
+  _zlog "history: scrolled offset=$_zrush_plan_offset P=$_zrush_plan_npos sel=$_zrush_selected"
   return 0
 }
 
