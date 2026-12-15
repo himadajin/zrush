@@ -363,8 +363,12 @@ _zrush_widen() {  # $1=buffer through the cursor
                   # → REPLY_WIDENED / REPLY_QUERY / REPLY_KEEP / REPLY_WORD
   emulate -L zsh
   setopt extendedglob
-  local buf=$1
-  local word=${buf##*[[:space:]]}
+  local buf=$1 word
+  if [[ $buf == *\\[[:space:]]* ]]; then
+    word=${buf##(*[^\\]|)(\\\\)#[[:space:]]}
+  else
+    word=${buf##*[[:space:]]}
+  fi
   local pre=${buf[1,$#buf-$#word]}
   # run widens the collection string but stays in the query, so it is tracked
   # apart from keep, which alone satisfies word == keep + query.
