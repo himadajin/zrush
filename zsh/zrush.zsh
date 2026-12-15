@@ -147,7 +147,7 @@ typeset -gi _zrush_last_cursor=-1
 # re-source starts without one -- one of its invalidation points
 # (behavior.md "Worker Lifecycle").
 typeset -gi _zrush_input_gen=0
-typeset -gi _zrush_input_pending=0   # no worker event has answered it yet
+typeset -g _zrush_input_wait=       # deferred | event | plan | empty
 typeset -gi _zrush_input_latched=0   # its notification named the cache latch's generation
 # Its notification was decoration-only (behavior.md "Candidate Collection"):
 # the listing-side events it draws are discarded, so it is never pending.
@@ -231,9 +231,9 @@ typeset -g  _zrush_hl_memo=   # ' memo=zrush' on zsh 5.9+
 # Entries of the last accepted syntax-highlight body, each "role start len".
 typeset -ga _zrush_syn_hl=()
 
-# Selection and Tab state
+# Selection state
 typeset -gi _zrush_selected=0      # 0=unselected; >0=one-based, column-major display position
-typeset -gi _zrush_tab_pending=0   # Tab was pressed before candidates arrived
+typeset -gi _zrush_confirm_guard=0
 
 # See docs/internal/specs/behavior.md "Candidate Reuse".
 typeset -g  _zrush_cc_fp=
@@ -785,7 +785,7 @@ _zrush_cancel_collection() {
 _zrush_input_invalidate() {
   emulate -L zsh
   _zrush_completion_reset
-  _zrush_input_gen=0 _zrush_input_pending=0 _zrush_input_latched=0 _zrush_input_decor=0
+  _zrush_input_gen=0 _zrush_input_latched=0 _zrush_input_decor=0
   _zrush_txq_drop_notifications
   _zrush_cancel_collection
   return 0
@@ -838,14 +838,7 @@ _zrush_rh_clear_syn() {
   return 0
 }
 
-# Drop the listing and everything that describes it: display, selection, plan
-# (kind included), and any pending Tab. Unconditional -- it never inspects
-# _zrush_listing -- so no caller has to reason about whether something is
-# currently showing, and stale plan state from an earlier prompt or query can
-# never survive to be used by a later pending Tab or confirmation.
-# Call only from a ZLE widget context. Work in flight (the input_generation
-# awaiting a worker event, the collection it started) is not part of the
-# listing; callers that must also stop it call _zrush_input_invalidate first.
+# ZLE widget context only. Call _zrush_input_invalidate first to stop work in flight.
 _zrush_teardown() {
   _zrush_completion_reset
   _zrush_plan_total=0 _zrush_plan_selection=0
@@ -854,7 +847,6 @@ _zrush_teardown() {
   _zrush_rh_clear
   _zrush_listing=0
   _zrush_selected=0
-  _zrush_tab_pending=0
   _zrush_plan_text= _zrush_plan_nlines=0 _zrush_plan_npos=0
   _zrush_plan_hl=() _zrush_plan_cells=() _zrush_plan_nav=() _zrush_plan_insert=()
   _zrush_plan_cp=
@@ -1091,7 +1083,9 @@ _zrush_on_data() {  # zle -F -w handler ($1=fd)
     zle -R
   else
     _zlog "on-data: read error st=$st; dropping collection"
-    _zrush_buf=
+    _zrush_buf= _zrush_collect_gen=0
+    _zrush_teardown
+    zle -R
   fi
   return 0
 }
@@ -1130,15 +1124,14 @@ _zrush_finalize() {
   return 0
 }
 
-# Apply the plan the worker just sent for the current input, then resolve a Tab
-# recorded before it arrived, so the pending-Tab handling in behavior.md "Tab"
-# ("候補未着時の Tab は...結果到着時に上記の挙動を適用する") lives in one place.
+# See behavior.md "Selection and Keybindings" and "Tab".
 _zrush_settle_plan() {
   emulate -L zsh
   _zrush_apply_plan
-  if (( _zrush_tab_pending )); then
-    _zrush_tab_pending=0
-    _zrush_tab_with_results
+  if (( _zrush_plan_npos > 0 )); then
+    _zrush_completion_drain
+  else
+    _zrush_completion_reset
   fi
   return 0
 }
@@ -2163,8 +2156,8 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
     _zlog "worker: dropped $kind for decoration-only input_generation=$gen"
     return 0
   fi
-  _zrush_input_pending=0
   if [[ $kind == capture-required ]]; then
+    _zrush_input_wait=plan
     # See docs/internal/specs/behavior.md "Candidate Reuse".
     if (( _zrush_input_latched )); then
       _zrush_input_latched=0
@@ -2176,7 +2169,7 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
         _zlog "reuse: latch dropped by capture-required"
       fi
     fi
-    _zrush_start_collection
+    _zrush_start_collection || { _zrush_teardown; zle -R 2>/dev/null; }
     return 0
   fi
   # The generation is matched above, before the body is parsed, and an accepted
@@ -2187,6 +2180,7 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
     return 1
   }
   _zrush_plan_kind=compsys
+  _zrush_input_wait=
   _zrush_settle_plan
   zle -R 2>/dev/null
   _zlog "worker: plan-ready applied input_generation=$gen"
@@ -2497,15 +2491,14 @@ _zrush_send_input() {  # widened query decoration-only
   _zrush_txq_drop_notifications
   _zrush_worker_txq+=( "$REPLY" )
   _zrush_input_gen=$gen _zrush_input_latched=$latched _zrush_input_decor=$decor
-  _zrush_input_pending=$(( !decor ))
+  _zrush_input_wait=
+  (( decor )) || _zrush_input_wait=event
   _zlog "worker: queued input input_generation=$gen candidate_generation=$cand_gen delay=$delay decoration_only=$decor query=${(qqqq)_zrush_fuzzy} queued=$#_zrush_worker_txq"
   _zrush_worker_flush || return 1
   return 0
 }
 
-# Cut the current input's quiet period short (behavior.md "Tab"). The worker
-# settles it at once and answers with the event it would otherwise have sent
-# when the period expired.
+# See behavior.md "Selection and Keybindings" and "Tab".
 _zrush_send_flush() {
   emulate -L zsh
   setopt localoptions typesetsilent no_monitor no_notify
@@ -3016,7 +3009,7 @@ _zrush_notify_input() {
   emulate -L zsh
   # See docs/internal/specs/behavior.md "Candidate Collection".
   _zrush_selected=0
-  _zrush_tab_pending=0
+  _zrush_confirm_guard=0
   _zrush_rh_clear_sel
   _zrush_apply_indicator
 
@@ -3035,7 +3028,12 @@ _zrush_notify_input() {
     decor=1
   fi
 
-  (( KEYS_QUEUED_COUNT || PENDING )) && return 0
+  if (( KEYS_QUEUED_COUNT || PENDING )); then
+    if (( !decor )); then
+      _zrush_input_wait=deferred _zrush_query=$widened _zrush_fuzzy=$query
+    fi
+    return 0
+  fi
 
   _zrush_send_input "$widened" "$query" $decor
   return 0
@@ -3068,6 +3066,7 @@ _zrush_line_pre_redraw() {
 
 _zrush_line_init() {
   emulate -L zsh
+  _zrush_confirm_guard=0
   _zrush_reuse_drop
   _zrush_last_buffer=
   _zrush_last_cursor=-1
@@ -3176,6 +3175,7 @@ _zrush_confirm_pos() {  # $1=one-based position into _zrush_plan_insert
 
 # See behavior.md "Selection and Keybindings".
 _zrush_completion_reset() {
+  _zrush_input_wait=
   _zrush_completion_pending=0
   _zrush_completion_actions=()
   _zrush_completion_buffer=
@@ -3207,12 +3207,14 @@ _zrush_completion_replan() {  # global selection
 
 _zrush_completion_drain() {
   emulate -L zsh
+  (( $#_zrush_completion_actions )) || return 0
   local action before_buffer=$BUFFER
   local -i before_cursor=$CURSOR
   while (( !_zrush_completion_pending && $#_zrush_completion_actions >= 2 )); do
     action=$_zrush_completion_actions[1]
     _zrush_dispatch_prev=$_zrush_completion_actions[2]
     _zrush_completion_actions[1,2]=()
+    [[ $action == confirm ]] && (( !_zrush_selected )) && continue
     _zrush_dispatch_action "$action"
     if [[ $BUFFER != "$before_buffer" ]] || (( CURSOR != before_cursor )); then
       _zrush_input_invalidate
@@ -3226,6 +3228,7 @@ _zrush_completion_drain() {
 _zrush_select_start() {
   emulate -L zsh
   (( _zrush_plan_npos > 0 )) || return 0
+  _zrush_confirm_guard=0
   _zrush_selected=1
   _zrush_apply_highlights
   _zlog "select: start"
@@ -3328,7 +3331,12 @@ _zrush_action_next() {
     _zrush_call_prev; return 0            # 2. browsing history -> move toward newer history
   fi
   if (( _zrush_listing && _zrush_plan_npos > 0 )); then
-    _zrush_select_start; return 0         # 3. visible list -> start selection
+    if [[ -n $_zrush_input_wait ]]; then
+      _zrush_wait_for_plan select-next
+    else
+      _zrush_select_start
+    fi
+    return 0
   fi
   _zrush_call_prev                        # 4. otherwise -> predecessor
   return 0
@@ -3382,7 +3390,7 @@ _zrush_action_confirm() {
 }
 
 _zrush_action_dismiss() {
-  if (( _zrush_selected > 0 || _zrush_listing )); then
+  if (( _zrush_selected > 0 || _zrush_listing || $#_zrush_completion_actions )); then
     _zlog "dismiss: closing list"
     # An input_generation still awaiting an event, or an in-flight collection
     # for a newer keystroke, could otherwise arrive after dismiss and silently
@@ -3424,26 +3432,32 @@ _zrush_tab_with_results() {  # Tab behavior when results are available
   return 0
 }
 
+# See behavior.md "Selection and Keybindings" and "Tab".
+_zrush_wait_for_plan() {  # select-next | tab
+  if [[ $1 == select-next || $ZRUSH_CFG_TAB == menu ]]; then
+    _zrush_confirm_guard=1
+  fi
+  if [[ $_zrush_input_wait == deferred ]]; then
+    _zrush_send_input "$_zrush_query" "$_zrush_fuzzy" 0 || { _zrush_teardown; return 0; }
+  fi
+  _zrush_completion_actions+=( "$1" "$_zrush_dispatch_prev" )
+  if [[ $_zrush_input_wait == event ]]; then
+    _zlog "$1: pending (quiet-period flush of input_generation=$_zrush_input_gen)"
+    _zrush_send_flush
+  else
+    _zlog "$1: pending (waiting for plan input_generation=$_zrush_input_gen)"
+  fi
+  return 0
+}
+
 _zrush_action_tab() {
   emulate -L zsh
   if (( _zrush_selected > 0 )); then
     _zrush_confirm_pos $_zrush_selected   # Tab confirms the selection
     return 0
   fi
-  # Before candidates arrive, Tab records the press and is applied when they
-  # come (behavior.md "Tab"). While the worker is still measuring the quiet
-  # period, a flush cuts it short so the event -- a plan, or the capture request
-  # that leads to one -- comes without waiting; once the capture is running,
-  # that fast-forward has already happened and only the press is recorded.
-  if (( _zrush_input_pending )); then
-    _zlog "tab: pending (quiet-period flush of input_generation=$_zrush_input_gen)"
-    _zrush_tab_pending=1
-    _zrush_send_flush
-    return 0
-  fi
-  if (( _zrush_rfd >= 0 )); then
-    _zlog "tab: pending (collection in flight)"
-    _zrush_tab_pending=1
+  if [[ -n $_zrush_input_wait ]]; then
+    _zrush_wait_for_plan tab
     return 0
   fi
   if (( _zrush_listing && _zrush_plan_npos > 0 )); then
@@ -3457,11 +3471,18 @@ _zrush_action_tab() {
 _zrush_dispatch() {  # $1=action $2=predecessor $3=dispatcher name
   emulate -L zsh
   _zrush_dispatch_prev=${2:-}
+  if (( _zrush_confirm_guard && ! $#_zrush_completion_actions )); then
+    _zrush_confirm_guard=0
+    if [[ $1 == confirm && $BUFFER == "$_zrush_last_buffer" ]] && (( CURSOR == _zrush_last_cursor )); then
+      return 0
+    fi
+  fi
   if (( !_zrush_enabled || _zrush_disabled || ! ${+_zrush_active_dsp[${3:-}]} )); then
     _zrush_call_prev
     return 0
   fi
-  if (( _zrush_completion_pending )); then
+  if (( _zrush_completion_pending || $#_zrush_completion_actions )); then
+    [[ $1 == confirm || $1 == tab || $1 == dismiss ]] && _zrush_confirm_guard=0
     case ${1:-} in
       select-next|select-prev|select-left|select-right|confirm|tab)
         _zrush_completion_actions+=( "$1" "$_zrush_dispatch_prev" )

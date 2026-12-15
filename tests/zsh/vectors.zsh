@@ -402,7 +402,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       (( $#_zrush_worker_txq == 2 )) || notify_wire=0
       [[ $notify_frame == $frame_input ]] || notify_wire=0
       [[ $flush_frame == $frame_flush ]] || notify_wire=0
-      (( _zrush_input_gen == 7 && _zrush_input_pending == 1 && _zrush_input_latched == 0 )) ||
+      [[ $_zrush_input_gen == 7 && $_zrush_input_wait == event && $_zrush_input_latched == 0 ]] ||
         notify_wire=0
       wire_reset $wire_fd
       _zrush_input_gen=7 _zrush_collect_gen=7
@@ -464,41 +464,41 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       # reported rather than acted on, and so the reason itself can be checked.
       local saved_session_fail_ev=${functions[_zrush_worker_session_fail]}
       local saved_start_collection_ev=${functions[_zrush_start_collection]}
-      local saved_tab_ev=${functions[_zrush_tab_with_results]}
+      local saved_tab_ev=${functions[_zrush_action_tab]}
       typeset -g _zrt_event_failure=
       typeset -gi _zrt_event_collections=0 _zrt_event_tabs=0
       functions[_zrush_worker_session_fail]='_zrt_event_failure=$1; return 1'
       functions[_zrush_start_collection]='(( ++_zrt_event_collections )); return 0'
-      functions[_zrush_tab_with_results]='(( ++_zrt_event_tabs )); return 0'
+      functions[_zrush_action_tab]='(( ++_zrt_event_tabs )); return 0'
       {
         # capture-required for the current generation: exactly one collection, and
         # the latch the notification named is dropped, because the worker has just
         # said it does not hold that generation.
         local -i event_wire=1
         wire_reset $wire_fd
-        _zrush_input_gen=7 _zrush_input_pending=1 _zrush_input_latched=1
+        _zrush_input_gen=7 _zrush_input_wait=event _zrush_input_latched=1
         _zrush_cc_fp=fingerprint _zrush_cc_time=$EPOCHSECONDS _zrush_cc_cand_gen=41
         _zrush_worker_failures=1
         event_deliver "$frame_capture"; (( $? == 0 )) || event_wire=0
-        (( _zrt_event_collections == 1 && _zrush_input_pending == 0 \
+        [[ $_zrush_input_wait == plan ]] && (( _zrt_event_collections == 1 \
            && _zrush_input_latched == 0 && _zrush_cc_cand_gen == 0 \
            && _zrush_worker_failures == 0 )) || event_wire=0
         [[ -z $_zrt_event_failure ]] || event_wire=0
         # A stale one starts nothing and leaves the pending input alone.
-        _zrush_input_gen=8 _zrush_input_pending=1
+        _zrush_input_gen=8 _zrush_input_wait=event
         event_deliver "$frame_capture"; (( $? == 0 )) || event_wire=0
-        (( _zrt_event_collections == 1 && _zrush_input_pending == 1 )) || event_wire=0
+        [[ $_zrt_event_collections == 1 && $_zrush_input_wait == event ]] || event_wire=0
         [[ -z $_zrt_event_failure ]] || event_wire=0
 
         # plan-ready for the current generation: applied like a plan response, kind
         # compsys, and it resolves a Tab pressed before the candidates arrived.
         wire_reset $wire_fd
-        _zrush_input_gen=7 _zrush_input_pending=1
-        _zrush_tab_pending=1 _zrush_selected=0 _zrush_plan_kind=none
+        _zrush_input_gen=7 _zrush_input_wait=event
+        _zrush_completion_actions=( tab '' ) _zrush_selected=0 _zrush_plan_kind=none
         BUFFER= POSTDISPLAY=sentinel region_highlight=() _zrush_rh=() _zrush_rh_sel=
         event_deliver "$frame_plan_ready"; (( $? == 0 )) || event_wire=0
-        (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && _zrt_event_tabs == 1 \
-           && _zrush_tab_pending == 0 && _zrush_input_pending == 0 )) || event_wire=0
+        (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && _zrt_event_tabs == 0 \
+           && !$#_zrush_completion_actions && !$#_zrush_input_wait )) || event_wire=0
         [[ $_zrush_plan_kind == compsys && -z $POSTDISPLAY && -z $_zrt_event_failure ]] || event_wire=0
 
         # The generation is matched before the body is looked at: a stale plan-ready
@@ -536,7 +536,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
         if (( event_wire )); then
           ok "worker events: the current generation is applied, a stale one is dropped unparsed, a broken shape is fatal"
         else
-          ng "worker events: collections=$_zrt_event_collections tabs=$_zrt_event_tabs pending=$_zrush_input_pending kind=$_zrush_plan_kind failure=${_zrt_event_failure:-<none>}"
+          ng "worker events: collections=$_zrt_event_collections tabs=$_zrt_event_tabs wait=$_zrush_input_wait kind=$_zrush_plan_kind failure=${_zrt_event_failure:-<none>}"
         fi
 
         # superseded is the normal terminal answer to a capture whose input is
@@ -576,7 +576,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       } always {
         functions[_zrush_worker_session_fail]=$saved_session_fail_ev
         functions[_zrush_start_collection]=$saved_start_collection_ev
-        functions[_zrush_tab_with_results]=$saved_tab_ev
+        functions[_zrush_action_tab]=$saved_tab_ev
         unset _zrt_event_failure _zrt_event_collections _zrt_event_tabs
       }
     }

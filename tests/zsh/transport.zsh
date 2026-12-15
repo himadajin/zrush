@@ -107,7 +107,7 @@ unset ZDOTDIR
     _zrush_cc_fp= _zrush_cc_time=0 _zrush_cc_cand_gen=0
     _zrush_hist_reset
     _zrush_sync_target=0 _zrush_sync_done=0 _zrush_sync_ok=0
-    _zrush_input_gen=0 _zrush_input_pending=0 _zrush_input_latched=0
+    _zrush_input_gen=0 _zrush_input_wait= _zrush_input_latched=0
     _zrush_worker_failures=0 _zrush_worker_warned=0 _zrush_build_warned=0
     _zrush_build_following=0 _zrush_build_verifying=0 _zrush_stale_disabled=0
     _zrush_disabled=0 _zrush_disable_reason= _zrush_notice= _zrush_enabled=0
@@ -714,7 +714,7 @@ unset ZDOTDIR
   _zrush_worker_flush
   eq "delegated notification left the queue" $#_zrush_worker_txq 0
   _zrush_worker_txq=( "$REQUEST_FRAME" "$NOTIFY_B" "$NOTIFY_FLUSH" )
-  _zrush_input_gen=6 _zrush_input_pending=1
+  _zrush_input_gen=6 _zrush_input_wait=event
   _zrush_input_invalidate
   eq "queued notifications removed" $#_zrush_worker_txq 1
   [[ $_zrush_worker_txq[1] == $REQUEST_FRAME ]] || note "invalidation removed a request frame"

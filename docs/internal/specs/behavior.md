@@ -298,10 +298,11 @@ wire の byte-exact な形と receiver の置換規則は
 - バッファ変化の検知は `zle-line-pre-redraw`(前回の `BUFFER`/`CURSOR` との差分)。
   登録は `add-zle-hook-widget` 経由。
 - バッファ変化はまず現在の `input_generation` を無効化する。
-  変化が下の抑止規則を通り、かつ未処理のキー入力が無い(`KEYS_QUEUED_COUNT` と `PENDING` がいずれも 0)場合だけ、
-  新しい `input_generation` を採番して入力通知を直ちに queue する。
-  未処理のキー入力がある間は通知を作らず、そのキーが起こす次の変化で作り直す
-  (入力圧は zsh にしか見えないためここで判定する)。
+  変化が下の抑止規則を通り、かつ未処理のキー入力が無い(`KEYS_QUEUED_COUNT` と `PENDING` がいずれも 0)場合、
+  新しい `input_generation` を採番して入力通知を自動で queue する。
+  未処理のキー入力がある間は自動通知を見送り、次の変化で作り直す。
+  その前に表示中の一覧で選択開始を求めた場合や Tab を押した場合は、その時点の入力を通知する。
+  空バッファと `min-input` の抑止はこの場合にも適用する。
 - 履歴メニューを最新位置から select-next で閉じる場合も、バッファ変化と同じ抑止規則で現在入力の通知を作る
   (「History Menu」節)。
 - `[syntax].enabled = true` の間、`min-input` による抑止は通知そのものを止めず、
@@ -323,7 +324,7 @@ wire の byte-exact な形と receiver の置換規則は
   空バッファに置ける装飾範囲は存在せず、装飾ゼロという結果を zsh だけで決められるため、
   worker を起こしてまで往復する理由が無い(遅延起動の原則を保つ)。
   zsh はこの変化で自分のバッファ装飾エントリを取り除く(「Buffer Syntax Highlighting」節)。
-- 入力圧による見送りは装飾にも同じく効き、次の変化まで装飾も更新されない。
+- 自動通知を見送った場合、次の入力通知まで装飾も更新されない。
 - 静穏判定(`delay-ms`、既定 30ms)は worker が持つ。zsh はタイマーを持たず、
   設定値は通知のフィールドとして運ぶ
   (`../contracts/cli-protocol.md`「Input Notifications and Worker Events」節)。
@@ -382,7 +383,7 @@ wire の byte-exact な形と receiver の置換規則は
   という「Display」節の規範と整合する)。
 - 一覧テキストを消すのは、一覧そのものを畳む操作のときだけである:
   空バッファ / `min-input` による抑止、dismiss、確定(挿入)、行の確定と初期化、
-  履歴メニューを開く操作、worker session failure、および
+  履歴メニューを開く操作、worker session failure、捕獲の開始・読み取りの失敗、および
   いま有効な `input_generation` に束縛された `store` が `superseded` 以外の `error` で終端したとき
   (`../contracts/cli-protocol.md`「Response Validation and zsh-Side Application (Normative)」節)。
 - fork 側の衛生(コードに固定): 継承フック(precmd / preexec / chpwd /
@@ -464,6 +465,7 @@ wire の byte-exact な形と receiver の置換規則は
 - 候補一覧はプロンプト下に POSTDISPLAY + region_highlight で描画する。
 - 更新は POSTDISPLAY の**置き換え**(消してから描かない。空白・点滅を見せない)。
   バッファ変化時は選択ハイライトのみ即解除し、一覧テキストは次の結果まで残す。
+  残った一覧は表示専用とし、現在の入力に対するプランが届くまで選択や挿入には使わない。
 - レイアウト(グループ分割・補完一覧の列優先グリッド・履歴一覧の単一列・見出しの省略・セル幅・ハイライト範囲・
   ナビゲーション表・挿入テキスト)の計算は Rust worker が行う。
   zsh は返った描画プランをそのまま POSTDISPLAY / region_highlight へ適用するだけで、
@@ -581,15 +583,19 @@ Enter で確定した行はスクロールバックへそのまま焼き付く�
 
 ## Selection and Keybindings
 
-- zrush がキーを奪うのは次の 4 つの場合だけで、それ以外は zrush 適用前に
-  そのキーへ束縛されていたウィジェット(前任者チェーン)へフォールバックする:
-  ① 選択中(全アクション)、② 一覧表示中の dismiss(非選択でも一覧を閉じる)、
-  ③ 一覧表示中・非選択の select-next が後述の優先順位規則で選択開始に解決した場合、
-  ④ 非選択時の select-prev が後述の委譲条件に当たらない場合(履歴メニューを開く明示アクション)。
+- 選択中と選択開始の保留中は zrush が移動・確定・dismiss を扱う。
+  未選択時は一覧表示中の dismiss、下記の選択開始と履歴メニューの明示操作、および「Tab」節の操作を扱う。
+  それ以外は zrush 適用前にそのキーへ束縛されていたウィジェット(前任者チェーン)へ委譲する。
 - 非選択時の select-next(既定 ↓ / ctrl-n)は優先順位規則で解決する:
   ① 複数行バッファの途中行にカーソル → カーソル移動、
   ② 履歴移動中(`HISTNO != HISTCMD`)→ 履歴戻り、
   ③ 一覧表示中 → 選択開始、④ それ以外 → 前任者。
+- 一覧更新中の選択開始は現在の入力に対して保留する。静穏期間中なら `flush` を送る。
+  新しいプランが届いたら先頭を選択し、後続の移動・確定を押下順に処理する。
+  待機中の編集・カーソル移動・dismiss・セッション終了で保留操作を取り消す。
+  候補 0 件や失敗で選択できなかった場合、保留中の確定は挿入も行実行もしない。
+  まだ確定を押していなければ、入力を変えずに続けて押した最初の確定も同様に消費する。
+  キューから取り出した確定を前任者へ委譲することはない。
 - 非選択時の select-prev(既定 ↑ / ctrl-p)も優先順位規則で解決する:
   ① `LBUFFER` に改行を含む(複数行バッファの先頭行以外にカーソル)→ カーソル移動、
   ② 履歴移動中(`HISTNO != HISTCMD`)→ 前任者(素の履歴移動を続ける)、
@@ -784,15 +790,16 @@ Enter で確定した行はスクロールバックへそのまま焼き付く�
 - `common-prefix`: クエリが common-prefix の真の接頭辞なら共通部分を挿入する
   (確定ではない。挿入後は通常フローで、候補の再利用または再収集により一覧を更新する)。
   伸びない場合は先頭候補を確定挿入する(insert と同じ確定動作)。
-- pending Tab の結果が候補 0 件なら何もしない。選択中の Tab は確定。
+- 保留した Tab の結果が候補 0 件なら何もしない。選択中の Tab は確定。
 - 候補未着時の Tab は押下を記録し、結果到着時に上記の挙動を適用する。
   素の compsys への同期フォールバックはしない。
   - 現在の `input_generation` の worker event をまだ受けていない(静穏期間中の)場合は、
     その generation の `flush` を送って静穏期間を打ち切らせる。
     worker は直ちに settle し、候補を保持していれば `plan-ready` を、
     必要なら待たずに `capture-required` を返す(cli-protocol.md「Input Notifications and Worker Events」節)。
-  - 既に `capture-required` を受けて収集中の場合は、押下の記録だけを行う(収集自体が前倒しの結果である)。
-- 一覧がなく、event 待ちの `input_generation` も進行中の収集も無い静止状態の Tab は、
+  - `capture-required` を受けてから `plan-ready` が届くまでは、押下の記録だけを行う。
+    収集終了から `store` の応答を経てプランが届くまでの間も同じ扱いとする。
+- 一覧がなく、現在の入力の候補を待っていない静止状態の Tab は、
   前任者チェーン(素の補完など)へフォールバックする
   (候補 0 件の結果を受け取った後もこの静止状態である)。
 - **装飾専用の通知の generation は、この判定において「event 待ちの `input_generation`」に数えない**
