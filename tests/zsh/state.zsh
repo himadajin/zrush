@@ -679,7 +679,7 @@ unset ZDOTDIR
       local -i update_wire=1
       wire_reset $wire_fd
       ev=$(( HISTCMD - 1 ))
-      _zrush_hist_latch 40 $(( ev - 1 )) 0
+      _zrush_hist_latch 40 $(( ev - 1 )) 0 0
       _zrush_hist_unacked=0
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 1 )) || update_wire=0
@@ -689,7 +689,7 @@ unset ZDOTDIR
         update_wire=0
       [[ ${_zrush_worker_pending[$sf[2]]} == "history-append $sf[3]" ]] || update_wire=0
       (( _zrush_hist_gen == $sf[3] && _zrush_hist_head == ev && _zrush_hist_count == $#history \
-         && _zrush_hist_unacked == 1 )) || update_wire=0
+         && _zrush_hist_tail == ev && _zrush_hist_unacked == 1 )) || update_wire=0
       # A prompt that added nothing sends nothing.
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 1 )) || update_wire=0
@@ -711,30 +711,36 @@ unset ZDOTDIR
       # and the baseline, so the exclusion is not a permanent discontinuity.
       local -i quiet_wire=1
       wire_reset $wire_fd
-      _zrush_hist_latch 40 $(( HISTCMD - 5 )) 0
+      _zrush_hist_latch 40 $(( HISTCMD - 5 )) 0 0
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 0 && _zrush_hist_gen == 0 )) || quiet_wire=0
       wire_reset $wire_fd
-      _zrush_hist_latch 41 $(( HISTCMD - 2 )) 0
+      _zrush_hist_latch 41 $(( HISTCMD - 2 )) 0 0
       _zrush_hist_unacked=$_ZRUSH_HIST_MAX_UNACKED
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 0 && _zrush_hist_gen == 0 )) || quiet_wire=0
       wire_reset $wire_fd
       _zrush_worker_rfd=-1
-      _zrush_hist_latch 42 $(( HISTCMD - 2 )) 0
+      _zrush_hist_latch 42 $(( HISTCMD - 2 )) 0 0
       _zrush_hist_unacked=0
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 0 && _zrush_hist_gen == 42 && _zrush_hist_head == HISTCMD - 2 )) || quiet_wire=0
       print -sr -- $'ctl\1x'
       print -sr -- 'sentinel-after-ctl'
       wire_reset $wire_fd
-      _zrush_hist_latch 43 $(( HISTCMD - 2 )) 0
+      _zrush_hist_latch 43 $(( HISTCMD - 2 )) $(( $#history - 1 )) $ev
       _zrush_hist_unacked=0
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 0 && _zrush_hist_gen == 43 && _zrush_hist_head == HISTCMD - 1 \
-         && _zrush_hist_count == $#history && _zrush_hist_unacked == 0 )) || quiet_wire=0
+         && _zrush_hist_count == $#history && _zrush_hist_tail == ev && _zrush_hist_unacked == 0 )) || quiet_wire=0
+      local -i prior_count
+      for prior_count in $#history $(( $#history + 1 )); do
+        _zrush_hist_latch 44 $(( HISTCMD - 2 )) $prior_count $ev
+        _zrush_hist_reconcile
+        (( $#_zrush_worker_txq == 0 && _zrush_hist_gen == 0 && _zrush_hist_tail == 0 )) || quiet_wire=0
+      done
       if (( quiet_wire )); then
-        ok "history wiring: no frame for a discontinuity, a full queue, an absent worker or an excluded event"
+        ok "history wiring: no frame for a discontinuity, a deletion, a full queue, an absent worker or an excluded event"
       else
         ng "history wiring: silent-update cases queued ${#_zrush_worker_txq} frame(s) gen=$_zrush_hist_gen head=$_zrush_hist_head"
       fi
@@ -747,7 +753,7 @@ unset ZDOTDIR
       for kind in history-snapshot history-append plan; do
         wire_reset $wire_fd
         _zrush_worker_ready=1
-        _zrush_hist_latch 50 5 5
+        _zrush_hist_latch 50 5 5 1
         if [[ $kind == plan ]]; then
           _zrush_worker_pending=( 900 plan )
         else
@@ -760,7 +766,7 @@ unset ZDOTDIR
       done
       wire_reset $wire_fd
       _zrush_worker_ready=1
-      _zrush_hist_latch 50 5 5
+      _zrush_hist_latch 50 5 5 1
       _zrush_worker_pending=( 901 'store live 60 7' )
       _zrush_encode_message error 901 unknown-generation
       _zrush_netstring_take "$REPLY"
@@ -1021,7 +1027,7 @@ unset ZDOTDIR
   ZRUSH_CFG_HISTORY_LIMIT=1
   _zrush_history_snapshot_payload
   local history_payload=$REPLY
-  local -i snap_head=$REPLY_HEAD snap_count=$REPLY_COUNT
+  local -i snap_head=$REPLY_HEAD snap_count=$REPLY_COUNT snap_tail=$REPLY_TAIL
   local -a history_records=( "${(@0)${history_payload%$'\0'}}" )
   local -i history_ok=1
   local -a lines=() events=()
@@ -1048,7 +1054,7 @@ unset ZDOTDIR
   # not the newest event that reached the payload, which the sentinel and the
   # excluded line both push away from it.
   (( snap_head == HISTCMD - 1 && snap_head > events[1] )) || history_ok=0
-  (( snap_count == $#history )) || history_ok=0
+  (( snap_count == $#history && snap_tail == events[-1] )) || history_ok=0
   if (( history_ok )); then
     ok "history snapshot: newest-first records with real event numbers, no dedup, no limit slicing"
   else
@@ -1080,7 +1086,8 @@ unset ZDOTDIR
   _zrush_history_snapshot_payload
   local cut_payload=$REPLY
   _ZRUSH_HISTORY_PAYLOAD_MAX_BYTES=$saved_ceiling
-  if [[ $cut_payload == b$'\1'$'\0'w$'\1'newest$'\2'n$'\1'$events[1]$'\0' ]]; then
+  if [[ $cut_payload == b$'\1'$'\0'w$'\1'newest$'\2'n$'\1'$events[1]$'\0' ]] &&
+      (( REPLY_TAIL == snap_tail )); then
     ok "history snapshot: the byte ceiling cuts at a record boundary"
   else
     ng "history snapshot: ceiling cut is not a whole-record prefix: ${(qqqq)cut_payload}"
