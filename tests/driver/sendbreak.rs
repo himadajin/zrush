@@ -16,7 +16,7 @@ fn send_break_resets_plan_state_for_the_next_prompt() {
     // neither is observable through POSTDISPLAY/BUFFER alone once the new
     // prompt's line-init has already cleared the display.
     host.send_line(
-        r#"_zrt_dump_plan() { _zlog "TESTPLAN=npos=$_zrush_plan_npos listing=$_zrush_listing" }; zle -N _zrt-dump-plan _zrt_dump_plan; bindkey "^Xy" _zrt-dump-plan"#,
+        r#"_zrt_dump_plan() { _zrush_log "TESTPLAN=npos=$_zrush_plan_npos listing=$_zrush_listing" }; zle -N _zrt-dump-plan _zrt_dump_plan; bindkey "^Xy" _zrt-dump-plan"#,
     );
     host.sync_prompt(Duration::from_secs(5));
 

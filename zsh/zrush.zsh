@@ -270,7 +270,7 @@ typeset -gA _zrush_dsp_prev=() _zrush_bound=() _zrush_active_dsp=()
 typeset -gi _zrush_dsp_n=${_zrush_dsp_n:-0}
 
 # ---------------------------------------------------------------- Utilities
-_zlog() { [[ -n $ZRUSH_LOG ]] && print -r -- "[$$ ${EPOCHREALTIME:-0}] $1" >>| $ZRUSH_LOG; return 0 }
+_zrush_log() { [[ -n $ZRUSH_LOG ]] && print -r -- "[$$ ${EPOCHREALTIME:-0}] $1" >>| $ZRUSH_LOG; return 0 }
 
 _zrush_warn() { print -ru2 -- "zrush: $1" }
 
@@ -303,12 +303,12 @@ _zrush_close_internal_fd() {  # $1=owned fd; idempotent best-effort close
   local -i fd=${1:--1}
   (( fd < 0 )) && return 0
   if (( fd <= 2 )); then
-    _zlog "fd: refusing to close reserved fd=$fd"
+    _zrush_log "fd: refusing to close reserved fd=$fd"
     return 0
   fi
   { exec {fd}>&- } 2>/dev/null
   local -i st=$?
-  (( st == 0 )) || _zlog "fd: close failed fd=$fd status=$st"
+  (( st == 0 )) || _zrush_log "fd: close failed fd=$fd status=$st"
   return 0
 }
 
@@ -409,7 +409,7 @@ _zrush_valid_build_stamp() {
 _zrush_build_follow_fail() {
   emulate -L zsh
   local why=$1
-  _zlog "build: automatic re-source failed: $why"
+  _zrush_log "build: automatic re-source failed: $why"
   if (( !_zrush_build_warned )); then
     _zrush_warn "build stamp mismatch: automatic re-source failed ($why); zrush disabled"
     _zrush_build_warned=1
@@ -434,7 +434,7 @@ _zrush_follow_build() {  # diagnostic reason
     return 1
   fi
   _zrush_build_following=1
-  _zlog "build: stamp mismatch ($why); re-sourcing $ZRUSH_BIN init zsh"
+  _zrush_log "build: stamp mismatch ($why); re-sourcing $ZRUSH_BIN init zsh"
   if ! out=$("$ZRUSH_BIN" init zsh 2>/dev/null); then
     _zrush_build_following=0
     _zrush_build_follow_fail "'$ZRUSH_BIN init zsh' failed"
@@ -462,10 +462,10 @@ _zrush_follow_build() {  # diagnostic reason
       _zrush_build_verifying=1
       if ! _zrush_worker_start; then
         _zrush_build_verifying=0
-        _zlog "build: replacement worker start deferred after session failure"
+        _zrush_log "build: replacement worker start deferred after session failure"
       fi
     fi
-    _zlog "build: automatic re-source completed stamp=$_ZRUSH_EXPECTED_BUILD_STAMP"
+    _zrush_log "build: automatic re-source completed stamp=$_ZRUSH_EXPECTED_BUILD_STAMP"
     return 2
   fi
   (( _zrush_stale_disabled )) || _zrush_build_follow_fail "re-sourced initialization failed"
@@ -541,13 +541,13 @@ _zrush_precmd() {
   _zrush_cc_prompt_refresh "$signature"
   _zrush_config_mtime
   if [[ $REPLY != $_zrush_cfg_mtime ]]; then
-    _zlog "precmd: config mtime changed ($_zrush_cfg_mtime -> $REPLY); reloading"
+    _zrush_log "precmd: config mtime changed ($_zrush_cfg_mtime -> $REPLY); reloading"
     _zrush_load_config reload
     case $? in
       0) _zrush_apply_keybinds ;; # reapply without capturing this layer as its own predecessor
       2) return 0 ;;               # the replacement generation is already fully initialized
       *)
-        _zlog "precmd: config reload failed; keeping previous values"
+        _zrush_log "precmd: config reload failed; keeping previous values"
         # Keep the previous configuration after a failed reload; see cli-protocol.md.
         ;;
     esac
@@ -689,7 +689,7 @@ _zrush_compadd() {
 
 # list-choices-style completion widget for multiple candidates without insertion
 _zrush_capture_complete() {
-  _zlog "fork: completion widget invoked (context=${curcontext:-none})"
+  _zrush_log "fork: completion widget invoked (context=${curcontext:-none})"
   unset 'compstate[vared]'
   # Make group metadata deterministic inside the fork without touching the user's
   # interactive zstyles. Split by tag and keep -X headings as plain descriptions.
@@ -699,7 +699,7 @@ _zrush_capture_complete() {
   functions[compadd]=$functions[_zrush_compadd]
   {
     _main_complete
-    _zlog "fork: _main_complete st=$? nmatches=${compstate[nmatches]}"
+    _zrush_log "fork: _main_complete st=$? nmatches=${compstate[nmatches]}"
   } always {
     unfunction compadd 2>/dev/null
   }
@@ -742,7 +742,7 @@ _zrush_capture_worker() {
   # behavior.md "Candidate Collection": generate dotfile candidates unconditionally; keeping
   # them out of the listing until the query opts in is the matcher's rule.
   setopt globdots
-  _zlog "fork: start wfd=$_zrush_wfd"
+  _zrush_log "fork: start wfd=$_zrush_wfd"
   # The inherited read-side copy is not needed, nor is the self-pipe.
   _zrush_close_internal_fd $_zrush_rfd
   _zrush_close_internal_fd $_zrush_kick_fd
@@ -770,7 +770,7 @@ _zrush_cancel_collection() {
     # SIGINT the worker's real process group to interrupt external-command waits.
     # Before the pid arrives, zpty -d HUP plus EPIPE after pipe closure is the fallback.
     if [[ $_zrush_capture_pid == <-> ]] && (( _zrush_capture_pid > 1 )); then
-      _zlog "cancel: SIGINT to capture pgid $_zrush_capture_pid"
+      _zrush_log "cancel: SIGINT to capture pgid $_zrush_capture_pid"
       kill -INT -$_zrush_capture_pid 2>/dev/null || kill -INT $_zrush_capture_pid 2>/dev/null
     fi
     zpty -d $_zrush_pty 2>/dev/null
@@ -931,7 +931,7 @@ _zrush_reuse_commit() {  # request_id generation
   unset "_zrush_reuse_staged[$1]"
   if [[ -n $epoch ]] && (( epoch == _zrush_reuse_epoch )); then
     _zrush_reuse_gen=$2
-    _zlog "reuse: latched (generation=$2)"
+    _zrush_log "reuse: latched (generation=$2)"
   fi
   return 0
 }
@@ -960,31 +960,31 @@ _zrush_cc_subject() {
 _zrush_cc_check() {  # 0=usable hit; on a miss, log the reason and return nonzero
   emulate -L zsh
   if [[ -z $_zrush_cc_fp ]]; then
-    _zlog "cache: miss (empty)"
+    _zrush_log "cache: miss (empty)"
     return 1
   fi
   if (( _zrush_cc_cand_gen <= 0 )); then
-    _zlog "cache: miss (latch)"
+    _zrush_log "cache: miss (latch)"
     _zrush_cc_invalidate
     return 1
   fi
   if (( EPOCHSECONDS - _zrush_cc_time > _ZRUSH_CC_TTL )); then
-    _zlog "cache: miss (ttl)"
+    _zrush_log "cache: miss (ttl)"
     _zrush_cc_invalidate
     return 1
   fi
   if [[ $PWD != "$_zrush_cc_cwd" ]]; then
-    _zlog "cache: miss (cwd)"
+    _zrush_log "cache: miss (cwd)"
     _zrush_cc_invalidate
     return 1
   fi
   _zrush_cc_fp_current
   if [[ $REPLY != "$_zrush_cc_fp" ]]; then
-    _zlog "cache: miss (fingerprint)"
+    _zrush_log "cache: miss (fingerprint)"
     _zrush_cc_invalidate
     return 1
   fi
-  _zlog "cache: hit (generation=$_zrush_cc_cand_gen)"
+  _zrush_log "cache: hit (generation=$_zrush_cc_cand_gen)"
   return 0
 }
 
@@ -1010,7 +1010,7 @@ _zrush_cc_commit() {  # $1=store request_id $2=generation the worker accepted
   _zrush_cc_time=${staged%% *}
   _zrush_cc_fp=${staged#* }
   _zrush_cc_cand_gen=$2
-  _zlog "cache: latched (generation=$2)"
+  _zrush_log "cache: latched (generation=$2)"
   return 0
 }
 
@@ -1024,7 +1024,7 @@ _zrush_start_collection() {
   setopt localoptions no_monitor no_notify
   [[ -n $ZRUSH_INTERNAL ]] && return 0
   _zrush_cancel_collection
-  _zlog "collect: widened=${(qqqq)_zrush_query} fuzzy=${(qqqq)_zrush_fuzzy} input_generation=$_zrush_input_gen"
+  _zrush_log "collect: widened=${(qqqq)_zrush_query} fuzzy=${(qqqq)_zrush_fuzzy} input_generation=$_zrush_input_gen"
 
   # Anonymous pipe: open both FIFO ends, unlink immediately, and use EOF as terminator.
   local fifo=${TMPDIR:-/tmp}/zrush-$$-$RANDOM.fifo
@@ -1038,7 +1038,7 @@ _zrush_start_collection() {
 
   _zrush_pty=zrush-w$(( ++_zrush_gen ))
   if ! zpty $_zrush_pty _zrush_capture_worker; then
-    _zlog "collect: zpty create failed"
+    _zrush_log "collect: zpty create failed"
     _zrush_cancel_collection
     return 1
   fi
@@ -1051,7 +1051,7 @@ _zrush_start_collection() {
   _zrush_collect_gen=$_zrush_input_gen
   zle -F -w $_zrush_rfd _zrush-on-data
   _zrush_kick
-  _zlog "collect: collecting on fd $_zrush_rfd (pty $_zrush_pty) for input_generation=$_zrush_collect_gen"
+  _zrush_log "collect: collecting on fd $_zrush_rfd (pty $_zrush_pty) for input_generation=$_zrush_collect_gen"
   return 0
 }
 
@@ -1087,7 +1087,7 @@ _zrush_on_data() {  # zle -F -w handler ($1=fd)
     # on its own.
     zle -R
   else
-    _zlog "on-data: read error st=$st; dropping collection"
+    _zrush_log "on-data: read error st=$st; dropping collection"
     _zrush_buf= _zrush_collect_gen=0
     _zrush_teardown
     zle -R
@@ -1112,7 +1112,7 @@ _zrush_finalize() {
   _zrush_buf=
   # Marks "transport" (fork -> parent pipe) complete, mirroring every other
   # pipeline stage's own checkpoint; driver-latency.zsh's breakdown reads it.
-  _zlog "finalize: ${#payload} bytes"
+  _zrush_log "finalize: ${#payload} bytes"
   # Every store carries the binding of the input this capture answers, and only
   # an input this shell still treats as valid has an answer worth sending: a
   # capture that outlived its generation is dropped rather than stored
@@ -1120,7 +1120,7 @@ _zrush_finalize() {
   local -i bound=$_zrush_collect_gen
   _zrush_collect_gen=0
   (( bound > 0 && bound == _zrush_input_gen )) || {
-    _zlog "finalize: capture generation=$bound is no longer current ($_zrush_input_gen); dropping it"
+    _zrush_log "finalize: capture generation=$bound is no longer current ($_zrush_input_gen); dropping it"
     return 0
   }
   local slot=live
@@ -1186,7 +1186,7 @@ _zrush_decode_fields() {
     fields+=( "$field" )
     data=$rest
   done
-  typeset -ga reply=( "${(@)fields}" )
+  typeset -ga REPLY_FIELDS=( "${(@)fields}" )
   return 0
 }
 
@@ -1212,7 +1212,7 @@ _zrush_worker_request() {  # pending kind log-context fields... -> REPLY = reque
   _zrush_worker_pending[$id]=$pending
   _zrush_encode_message "$kind" "$id" "$@"
   _zrush_worker_txq+=( "$REPLY" )
-  _zlog "worker: queued $kind request_id=$id${context:+ $context} bytes=${#REPLY} queued=$#_zrush_worker_txq"
+  _zrush_log "worker: queued $kind request_id=$id${context:+ $context} bytes=${#REPLY} queued=$#_zrush_worker_txq"
   _zrush_worker_flush || return 1
   typeset -g REPLY=$id
   return 0
@@ -1555,7 +1555,7 @@ _zrush_worker_finalize() {
   _zrush_namespace_latch_drop
   _zrush_sync_target=0 _zrush_sync_done=0 _zrush_sync_ok=0
   _zrush_worker_stopping=0
-  _zlog "worker: transport stopped"
+  _zrush_log "worker: transport stopped"
   return 0
 }
 
@@ -1580,7 +1580,7 @@ _zrush_worker_stop_progress() {  # sync|async [absolute-deadline]
     fi
     st=$?
     if (( st == 0 || st == 2 )); then
-      _zlog "worker: stop writer slot released status=$st"
+      _zrush_log "worker: stop writer slot released status=$st"
       _zrush_worker_release_writer
     fi
   fi
@@ -1594,7 +1594,7 @@ _zrush_worker_stop_progress() {  # sync|async [absolute-deadline]
     if (( st == 0 )); then
       _zrush_worker_close_response
     elif (( st == 2 )); then
-      _zlog "worker: stop response drain failed errno=$ERRNO"
+      _zrush_log "worker: stop response drain failed errno=$ERRNO"
       _zrush_worker_invalidate_callback data $_zrush_worker_rfd
     fi
   fi
@@ -1618,7 +1618,7 @@ _zrush_worker_abort() {  # [absolute-deadline]
     _zrush_worker_wait $deadline $_zrush_worker_ack_fd $_zrush_worker_rfd || break
   done
   _zrush_worker_stop_progress async && return 0
-  _zlog "worker: abort quarantined after absolute deadline=$deadline"
+  _zrush_log "worker: abort quarantined after absolute deadline=$deadline"
   return 1
 }
 
@@ -1641,7 +1641,7 @@ _zrush_worker_shutdown() {
     fi
     if (( st == 2 || st == 3 )) ||
        ! _zrush_worker_wait $deadline $_zrush_worker_ack_fd; then
-      _zlog "worker: healthy writer did not ack; aborting"
+      _zrush_log "worker: healthy writer did not ack; aborting"
       _zrush_worker_abort $deadline
       return $?
     fi
@@ -1657,7 +1657,7 @@ _zrush_worker_shutdown() {
     fi
     if (( st == 2 || st == 3 )) ||
        ! _zrush_worker_wait $deadline $_zrush_worker_rfd; then
-      _zlog "worker: healthy response drain failed or expired; aborting"
+      _zrush_log "worker: healthy response drain failed or expired; aborting"
       _zrush_worker_abort $deadline
       return $?
     fi
@@ -1666,7 +1666,7 @@ _zrush_worker_shutdown() {
 }
 _zrush_worker_disable_policy() {
   emulate -L zsh
-  _zlog "worker: disabling: $1"
+  _zrush_log "worker: disabling: $1"
   (( _zrush_worker_warned )) || _zrush_worker_warned=1
   _zrush_disable_reason=policy
   _zrush_disabled=1
@@ -1677,7 +1677,7 @@ _zrush_worker_disable_policy() {
 _zrush_worker_fail_session() {
   emulate -L zsh
   local why=$1
-  _zlog "worker: session failure: $why"
+  _zrush_log "worker: session failure: $why"
   _zrush_worker_warn_once
   _zrush_worker_abort
   _zrush_teardown
@@ -1687,7 +1687,7 @@ _zrush_worker_fail_session() {
     _zrush_disabled=1
     _zrush_enabled=0
     _zrush_status_set "zrush: worker disabled after repeated failures; source <(zrush init zsh) to retry"
-    _zlog "worker: circuit breaker opened"
+    _zrush_log "worker: circuit breaker opened"
   fi
   return 1
 }
@@ -1747,7 +1747,7 @@ _zrush_worker_start() {
   if ! sysopen -w -o cloexec,nonblock -u parent_nb "$_zrush_worker_request_path" 2>/dev/null ||
        [[ $parent_nb != <3-> ]]; then
     parent_nb=
-    _zlog "worker: no nonblocking request write fd; every frame is delegated"
+    _zrush_log "worker: no nonblocking request write fd; every frame is delegated"
   fi
 
   exec {spawn_fd}< <(
@@ -1805,7 +1805,7 @@ _zrush_worker_start() {
   fi
   _zrush_request_namespace "$_zrush_namespace_payload" || return 1
   _zrush_kick
-  _zlog "worker: started rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd nbwfd=$_zrush_worker_nbwfd controlfd=$_zrush_worker_control_wfd pipebuf=$_zrush_worker_pipe_buf"
+  _zrush_log "worker: started rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd nbwfd=$_zrush_worker_nbwfd controlfd=$_zrush_worker_control_wfd pipebuf=$_zrush_worker_pipe_buf"
   _zrush_worker_flush
 }
 
@@ -1835,7 +1835,7 @@ _zrush_worker_flush() {
     (( ${#frame} <= _zrush_worker_pipe_buf )) || break
     _zrush_worker_write_direct "$frame" || break
     shift _zrush_worker_txq
-    _zlog "worker: frame written directly bytes=${#frame} queued=$#_zrush_worker_txq"
+    _zrush_log "worker: frame written directly bytes=${#frame} queued=$#_zrush_worker_txq"
   done
   (( $#_zrush_worker_txq )) || return 0
   frame=$_zrush_worker_txq[1]
@@ -1863,7 +1863,7 @@ _zrush_worker_flush() {
   fi
   shift _zrush_worker_txq
   _zrush_kick
-  _zlog "worker: sending frame ackfd=$fd bytes=${#frame} queued=$#_zrush_worker_txq"
+  _zrush_log "worker: sending frame ackfd=$fd bytes=${#frame} queued=$#_zrush_worker_txq"
   return 0
 }
 
@@ -1882,7 +1882,7 @@ _zrush_worker_consume_ack() {
     return 1
   fi
   _zrush_worker_release_writer
-  _zlog "worker: frame sent queued=$#_zrush_worker_txq"
+  _zrush_log "worker: frame sent queued=$#_zrush_worker_txq"
   _zrush_worker_flush
 }
 
@@ -1911,19 +1911,19 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
     _zrush_worker_session_fail "history deadline exceeded request_id=$_zrush_sync_target"
     return 1
   fi
+  local -a REPLY_FIELDS
   _zrush_decode_fields "$message" || { _zrush_worker_session_fail "malformed nested response"; return 1 }
-  local -a f=( "${(@)reply}" )
 
   if (( !_zrush_worker_ready )); then
-    if (( $#f == 2 )) && [[ $f[1] == ready && $f[2] == $_ZRUSH_EXPECTED_BUILD_STAMP ]]; then
+    if (( $#REPLY_FIELDS == 2 )) && [[ $REPLY_FIELDS[1] == ready && $REPLY_FIELDS[2] == $_ZRUSH_EXPECTED_BUILD_STAMP ]]; then
       _zrush_worker_ready=1
       _zrush_build_verifying=0
-      _zlog "worker: handshake ready"
+      _zrush_log "worker: handshake ready"
       return 0
     fi
-    if (( $#f == 2 )) && _zrush_valid_build_stamp "$f[2]" \
-       && [[ $f[1] == incompatible || $f[1] == ready ]]; then
-      _zrush_follow_build "$f[1] worker stamp ${(qqqq)f[2]}"
+    if (( $#REPLY_FIELDS == 2 )) && _zrush_valid_build_stamp "$REPLY_FIELDS[2]" \
+       && [[ $REPLY_FIELDS[1] == incompatible || $REPLY_FIELDS[1] == ready ]]; then
+      _zrush_follow_build "$REPLY_FIELDS[1] worker stamp ${(qqqq)REPLY_FIELDS[2]}"
       return 1
     fi
     _zrush_worker_disable_policy "invalid handshake response"
@@ -1935,18 +1935,18 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
   # The three message kinds are told apart by the kind field alone: worker
   # events carry an input_generation and no request_id, and are correlated and
   # applied entirely on their own terms (cli-protocol.md "Message Types").
-  local kind=$f[1]
+  local kind=$REPLY_FIELDS[1]
   case $kind in
     plan-ready|capture-required|syntax-highlight)
-      _zrush_worker_handle_event "${(@)f}"
+      _zrush_worker_handle_event "${(@)REPLY_FIELDS}"
       return $?
       ;;
     ok|error) ;;
     *) _zrush_worker_session_fail "invalid response kind"; return 1 ;;
   esac
 
-  (( $#f == 3 )) || { _zrush_worker_session_fail "invalid response field count"; return 1 }
-  local id=$f[2]
+  (( $#REPLY_FIELDS == 3 )) || { _zrush_worker_session_fail "invalid response field count"; return 1 }
+  local id=$REPLY_FIELDS[2]
   [[ $id == [1-9][0-9]# ]] && _zrush_dec_le_all 9223372036854775807 "$id" || {
     _zrush_worker_session_fail "noncanonical response request_id"
     return 1
@@ -1973,7 +1973,7 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
   fi
 
   if [[ $kind == error ]]; then
-    local code=$f[3]
+    local code=$REPLY_FIELDS[3]
     [[ $code == invalid-request || $code == invalid-payload ||
        $code == unknown-generation || $code == superseded ]] || {
       _zrush_worker_session_fail "invalid error code"
@@ -2024,14 +2024,14 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
       _zrush_teardown
       zle -R 2>/dev/null
     fi
-    _zlog "worker: error request_id=$id code=$code"
+    _zrush_log "worker: error request_id=$id code=$code"
     return 0
   fi
 
   if [[ $reqkind == namespace-snapshot || $reqkind == store || $reqkind == history-* ]]; then
     # cli-protocol.md "Requests and Responses": a successful store or history write answers
     # with an empty body.
-    [[ -z $f[3] ]] || {
+    [[ -z $REPLY_FIELDS[3] ]] || {
       _zrush_worker_session_fail "$reqkind ok carries a body request_id=$id"
       return 1
     }
@@ -2049,7 +2049,7 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
       [[ $slot == cache ]] && _zrush_cc_commit $id $stored_gen
       _zrush_reuse_commit $id $stored_gen
     fi
-    _zlog "worker: ok $reqkind request_id=$id slot=$slot generation=$stored_gen binding=$bound_gen"
+    _zrush_log "worker: ok $reqkind request_id=$id slot=$slot generation=$stored_gen binding=$bound_gen"
     return 0
   fi
 
@@ -2061,14 +2061,14 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
       (( id == _zrush_completion_pending )) && _zrush_completion_reset
       return 0
     fi
-    _zrush_parse_plan "$f[3]" || {
+    _zrush_parse_plan "$REPLY_FIELDS[3]" || {
       _zrush_worker_session_fail "malformed completion plan request_id=$id"
       return 1
     }
     _zrush_completion_pending=0
     _zrush_plan_kind=compsys
     _zrush_apply_plan
-    _zlog "completion: scrolled offset=$_zrush_plan_offset total=$_zrush_plan_total selected=$_zrush_selected"
+    _zrush_log "completion: scrolled offset=$_zrush_plan_offset total=$_zrush_plan_total selected=$_zrush_selected"
     _zrush_completion_drain
     zle -R 2>/dev/null
     return 0
@@ -2083,7 +2083,7 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
   local -i old_l=$_zrush_plan_nlines old_p=$_zrush_plan_npos
   local -a old_hl=( "${(@)_zrush_plan_hl}" ) old_cells=( "${(@)_zrush_plan_cells}" )
   local -a old_nav=( "${(@)_zrush_plan_nav}" ) old_insert=( "${(@)_zrush_plan_insert}" )
-  if ! _zrush_parse_plan "$f[3]" ||
+  if ! _zrush_parse_plan "$REPLY_FIELDS[3]" ||
      (( (_zrush_plan_npos > 0 && _zrush_plan_selection == 0) || $#_zrush_plan_indicators )); then
     _zrush_worker_session_fail "malformed render plan request_id=$id"
     return 1
@@ -2107,7 +2107,7 @@ _zrush_worker_handle_message() {  # message [absolute-deadline]
     _zrush_plan_hl=( "${(@)old_hl}" ) _zrush_plan_cells=( "${(@)old_cells}" )
     _zrush_plan_nav=( "${(@)old_nav}" ) _zrush_plan_insert=( "${(@)old_insert}" )
   fi
-  _zlog "worker: ok request_id=$id plan=history"
+  _zrush_log "worker: ok request_id=$id plan=history"
   return 0
 }
 
@@ -2135,7 +2135,7 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
   _zrush_worker_failures=0
   _zrush_status_set ""
   if (( gen != _zrush_input_gen )); then
-    _zlog "worker: dropped $kind for input_generation=$gen (current=$_zrush_input_gen)"
+    _zrush_log "worker: dropped $kind for input_generation=$gen (current=$_zrush_input_gen)"
     return 0
   fi
   # The decoration arrives on acceptance rather than on settle, so it neither
@@ -2151,14 +2151,14 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
     _zrush_apply_syntax
     _zrush_syn_gen=$gen
     zle -R 2>/dev/null
-    _zlog "worker: syntax-highlight applied input_generation=$gen entries=$#_zrush_syn_hl"
+    _zrush_log "worker: syntax-highlight applied input_generation=$gen entries=$#_zrush_syn_hl"
     return 0
   fi
   # A decoration-only notification names candidate_generation 0, so it always
   # draws a capture-required; both listing-side events are discarded without
   # starting a capture or touching the listing (behavior.md "Candidate Collection").
   if (( _zrush_input_decor )); then
-    _zlog "worker: dropped $kind for decoration-only input_generation=$gen"
+    _zrush_log "worker: dropped $kind for decoration-only input_generation=$gen"
     return 0
   fi
   if [[ $kind == capture-required ]]; then
@@ -2168,10 +2168,10 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
       _zrush_input_latched=0
       if [[ -z $_zrush_query ]]; then
         _zrush_cc_latch_drop
-        _zlog "cache: latch dropped by capture-required"
+        _zrush_log "cache: latch dropped by capture-required"
       else
         _zrush_reuse_drop
-        _zlog "reuse: latch dropped by capture-required"
+        _zrush_log "reuse: latch dropped by capture-required"
       fi
     fi
     _zrush_start_collection || { _zrush_teardown; zle -R 2>/dev/null; }
@@ -2188,7 +2188,7 @@ _zrush_worker_handle_event() {  # kind input_generation [plan_body|highlight_bod
   _zrush_input_wait=
   _zrush_settle_plan
   zle -R 2>/dev/null
-  _zlog "worker: plan-ready applied input_generation=$gen"
+  _zrush_log "worker: plan-ready applied input_generation=$gen"
   return 0
 }
 
@@ -2409,9 +2409,9 @@ _zrush_request_history() {  # kind payload [event] -> REPLY = candidate generati
   _zrush_worker_request "$kind $gen" "$kind" "generation=$gen" "$gen" "$payload" || return 1
   local -i id=$REPLY
   if [[ $kind == history-append ]]; then
-    _zlog "history: append request_id=$id generation=$gen event=$event"
+    _zrush_log "history: append request_id=$id generation=$gen event=$event"
   else
-    _zlog "history: snapshot request_id=$id generation=$gen bytes=${#payload}"
+    _zrush_log "history: snapshot request_id=$id generation=$gen bytes=${#payload}"
   fi
   typeset -g REPLY=$gen
   return 0
@@ -2472,7 +2472,7 @@ _zrush_send_input() {  # widened query decoration-only
       fi
     elif (( _zrush_reuse_gen > 0 )); then
       cand_gen=$_zrush_reuse_gen latched=1
-      _zlog "reuse: hit (generation=$cand_gen)"
+      _zrush_log "reuse: hit (generation=$cand_gen)"
     fi
   fi
 
@@ -2498,7 +2498,7 @@ _zrush_send_input() {  # widened query decoration-only
   _zrush_input_gen=$gen _zrush_input_latched=$latched _zrush_input_decor=$decor
   _zrush_input_wait=
   (( decor )) || _zrush_input_wait=event
-  _zlog "worker: queued input input_generation=$gen candidate_generation=$cand_gen delay=$delay decoration_only=$decor query=${(qqqq)_zrush_fuzzy} queued=$#_zrush_worker_txq"
+  _zrush_log "worker: queued input input_generation=$gen candidate_generation=$cand_gen delay=$delay decoration_only=$decor query=${(qqqq)_zrush_fuzzy} queued=$#_zrush_worker_txq"
   _zrush_worker_flush || return 1
   return 0
 }
@@ -2514,7 +2514,7 @@ _zrush_send_flush() {
   (( _zrush_worker_rfd >= 0 )) || return 1
   _zrush_encode_message flush "$_zrush_input_gen"
   _zrush_worker_txq+=( "$REPLY" )
-  _zlog "worker: queued flush input_generation=$_zrush_input_gen queued=$#_zrush_worker_txq"
+  _zrush_log "worker: queued flush input_generation=$_zrush_input_gen queued=$#_zrush_worker_txq"
   _zrush_worker_flush || return 1
   return 0
 }
@@ -2719,7 +2719,7 @@ _zrush_apply_plan() {
     _zrush_listing=0
   fi
   _zrush_apply_highlights
-  _zlog "plan: applied L=$_zrush_plan_nlines P=$_zrush_plan_npos selected=$_zrush_selected"
+  _zrush_log "plan: applied L=$_zrush_plan_nlines P=$_zrush_plan_npos selected=$_zrush_selected"
   return 0
 }
 
@@ -2811,7 +2811,7 @@ _zrush_hist_reset() {
 # Same, for the invalidation points that happen outside the menu's own
 # fingerprint check (worker start/stop, unknown-generation, Level A).
 _zrush_hist_invalidate() {  # reason
-  _zlog "history: index dirty (reason=$1)"
+  _zrush_log "history: index dirty (reason=$1)"
   _zrush_hist_reset
 }
 
@@ -2902,7 +2902,7 @@ _zrush_hist_reconcile() {
   local line=$history[$newest]
   if _zrush_hist_excluded "$line"; then
     _zrush_hist_latch $_zrush_hist_gen $newest $count $tail
-    _zlog "history: append skipped event=$newest (excluded)"
+    _zrush_log "history: append skipped event=$newest (excluded)"
     return 0
   fi
   _zrush_history_append_payload $newest "$line"
@@ -2921,7 +2921,7 @@ _zrush_request_plan_sync() {  # deadline query offset selected
   # inserted text is the history line verbatim.
   _zrush_request_plan $gen "$query" $offset $selected || return 1
   local -i target=$REPLY
-  _zlog "history: query request_id=$target generation=$gen offset=$offset limit=$ZRUSH_CFG_HISTORY_LIMIT"
+  _zrush_log "history: query request_id=$target generation=$gen offset=$offset limit=$ZRUSH_CFG_HISTORY_LIMIT"
   _zrush_sync_target=$target _zrush_sync_done=0 _zrush_sync_ok=0
   while (( !_zrush_sync_done )); do
     if ! _zrush_worker_wait $deadline $_zrush_worker_rfd $_zrush_worker_ack_fd ||
@@ -2978,14 +2978,14 @@ _zrush_open_history_menu() {  # ZLE widget context
     fi
   fi
   if (( cold )); then
-    _zlog "history: fingerprint cold (reason=$reason)"
+    _zrush_log "history: fingerprint cold (reason=$reason)"
     # Nothing may claim the old index from here on: the snapshot below
     # re-establishes the latch and the baseline together.
     _zrush_hist_reset
     _zrush_history_snapshot_payload
     payload=$REPLY head=$REPLY_HEAD count=$REPLY_COUNT tail=$REPLY_TAIL
   else
-    _zlog "history: fingerprint warm (generation=$_zrush_hist_gen)"
+    _zrush_log "history: fingerprint warm (generation=$_zrush_hist_gen)"
   fi
   # See behavior.md "History Menu" for the synchronous exchange deadline.
   local -F deadline=$(( EPOCHREALTIME + ${ZRUSH_HISTORY_DEADLINE_MS:-100} / 1000.0 ))
@@ -3001,11 +3001,11 @@ _zrush_open_history_menu() {  # ZLE widget context
      _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" 0 1 &&
      (( _zrush_plan_npos > 0 )); then
     _zrush_apply_plan
-    _zlog "history: menu opened P=$_zrush_plan_npos"
+    _zrush_log "history: menu opened P=$_zrush_plan_npos"
     return 0
   fi
   _zrush_teardown
-  _zlog "history: no menu (no match or plan failure)"
+  _zrush_log "history: no menu (no match or plan failure)"
   return 0
 }
 
@@ -3062,7 +3062,7 @@ _zrush_line_pre_redraw() {
   # `none`), so a history menu goes away whole -- listing text included --
   # before the ordinary input flow resumes (behavior.md "History Menu").
   if [[ $_zrush_plan_kind == history ]]; then
-    _zlog "history: menu erased by an external buffer/cursor change"
+    _zrush_log "history: menu erased by an external buffer/cursor change"
     _zrush_teardown
   fi
   _zrush_notify_input
@@ -3123,13 +3123,13 @@ _zrush_syn_settle() {
       # Best effort: the line is finished undecorated-as-of-now and the
       # notification is not replayed. Bytes read so far stay in the receive
       # buffer for the ordinary asynchronous path.
-      _zlog "syntax: settle deadline exceeded input_generation=$gen"
+      _zrush_log "syntax: settle deadline exceeded input_generation=$gen"
       return 0
     fi
     _zrush_worker_consume_ack || return 0
     _zrush_worker_read async || return 0
   done
-  _zlog "syntax: settled input_generation=$gen"
+  _zrush_log "syntax: settled input_generation=$gen"
   return 0
 }
 
@@ -3142,7 +3142,7 @@ _zrush_line_finish() {
   _zrush_syn_settle
   _zrush_input_invalidate
   _zrush_teardown
-  _zlog "line-finish: cleared"
+  _zrush_log "line-finish: cleared"
   return 0
 }
 
@@ -3168,7 +3168,7 @@ _zrush_confirm_pos() {  # $1=one-based position into _zrush_plan_insert
     local pre=${LBUFFER[1,$#LBUFFER-$#word]}
     LBUFFER=$pre$text      # leave text after the cursor (RBUFFER) unchanged
   fi
-  _zlog "confirm: kind=$_zrush_plan_kind pos=$pos insert=${(qqqq)text}"
+  _zrush_log "confirm: kind=$_zrush_plan_kind pos=$pos insert=${(qqqq)text}"
 
   # See docs/internal/specs/behavior.md "Confirmation (Insertion)".
   _zrush_last_buffer=
@@ -3236,7 +3236,7 @@ _zrush_select_start() {
   _zrush_confirm_guard=0
   _zrush_selected=1
   _zrush_apply_highlights
-  _zlog "select: start"
+  _zrush_log "select: start"
   return 0
 }
 
@@ -3256,7 +3256,7 @@ _zrush_select_dir() {  # $1=next|prev|left|right
   esac
   case $transition in
     close)
-      _zlog "history: menu closed at position 1"
+      _zrush_log "history: menu closed at position 1"
       _zrush_teardown
       _zrush_notify_input
       ;;
@@ -3265,7 +3265,7 @@ _zrush_select_dir() {  # $1=next|prev|left|right
       (( transition == p )) && return 0
       _zrush_selected=$transition
       _zrush_apply_highlights
-      _zlog "select: dir=$1 pos=$_zrush_selected"
+      _zrush_log "select: dir=$1 pos=$_zrush_selected"
       ;;
   esac
   return 0
@@ -3281,11 +3281,11 @@ _zrush_replan() {  # global selection
   if ! _zrush_request_plan_sync "$deadline" "${BUFFER//$'\0'/}" $_zrush_plan_offset "$1" ||
      (( _zrush_plan_npos < 1 )); then
     _zrush_teardown
-    _zlog "history: replan failed target=$1"
+    _zrush_log "history: replan failed target=$1"
     return 0
   fi
   _zrush_apply_plan
-  _zlog "history: scrolled offset=$_zrush_plan_offset P=$_zrush_plan_npos sel=$_zrush_selected"
+  _zrush_log "history: scrolled offset=$_zrush_plan_offset P=$_zrush_plan_npos sel=$_zrush_selected"
   return 0
 }
 
@@ -3315,7 +3315,7 @@ _zrush_call_prev() {  # Fall back through the predecessor chain, never directly 
   emulate -L zsh
   local prev=$_zrush_dispatch_prev
   if [[ -n $prev && $prev != undefined-key ]] && (( $+widgets[$prev] )); then
-    _zlog "dispatch: fallback -> $prev"
+    _zrush_log "dispatch: fallback -> $prev"
     zle $prev -w
   fi
   return 0
@@ -3328,11 +3328,11 @@ _zrush_action_next() {
   fi
   # See docs/internal/specs/behavior.md "Selection and Keybindings" for this priority order.
   if [[ $BUFFER == *$'\n'* && ${BUFFER[CURSOR+1,-1]} == *$'\n'* ]]; then
-    _zlog "next: multiline-branch"
+    _zrush_log "next: multiline-branch"
     _zrush_call_prev; return 0            # 1. middle line in multiline buffer -> cursor movement
   fi
   if (( HISTNO != HISTCMD )); then
-    _zlog "next: hist-branch"
+    _zrush_log "next: hist-branch"
     _zrush_call_prev; return 0            # 2. browsing history -> move toward newer history
   fi
   if (( _zrush_listing && _zrush_plan_npos > 0 )); then
@@ -3354,11 +3354,11 @@ _zrush_action_prev() {
   fi
   # See docs/internal/specs/behavior.md "Selection and Keybindings" for this priority order.
   if [[ $LBUFFER == *$'\n'* ]]; then
-    _zlog "prev: multiline-branch"
+    _zrush_log "prev: multiline-branch"
     _zrush_call_prev; return 0            # 1. not on the first line -> cursor movement
   fi
   if (( HISTNO != HISTCMD )); then
-    _zlog "prev: hist-branch"
+    _zrush_log "prev: hist-branch"
     _zrush_call_prev; return 0            # 2. browsing history -> keep plain history movement
   fi
   _zrush_open_history_menu                # 3. otherwise -> open the history menu
@@ -3396,7 +3396,7 @@ _zrush_action_confirm() {
 
 _zrush_action_dismiss() {
   if (( _zrush_selected > 0 || _zrush_listing || $#_zrush_completion_actions )); then
-    _zlog "dismiss: closing list"
+    _zrush_log "dismiss: closing list"
     # An input_generation still awaiting an event, or an in-flight collection
     # for a newer keystroke, could otherwise arrive after dismiss and silently
     # reopen the list the user just closed.
@@ -3426,10 +3426,10 @@ _zrush_tab_with_results() {  # Tab behavior when results are available
         local word=$REPLY_WORD keep=$REPLY_KEEP
         local pre=${LBUFFER[1,$#LBUFFER-$#word]}
         LBUFFER=$pre$keep${(q)cp}
-        _zlog "tab: common-prefix inserted ${(qqqq)cp}"
+        _zrush_log "tab: common-prefix inserted ${(qqqq)cp}"
         # See docs/internal/specs/behavior.md "Tab".
       else
-        _zlog "tab: common-prefix fallback -> insert top (cp=${(qqqq)cp} q=${(qqqq)q})"
+        _zrush_log "tab: common-prefix fallback -> insert top (cp=${(qqqq)cp} q=${(qqqq)q})"
         (( _zrush_plan_npos > 0 )) && _zrush_confirm_pos 1
       fi
       ;;
@@ -3447,10 +3447,10 @@ _zrush_wait_for_plan() {  # select-next | tab
   fi
   _zrush_completion_actions+=( "$1" "$_zrush_dispatch_prev" )
   if [[ $_zrush_input_wait == event ]]; then
-    _zlog "$1: pending (quiet-period flush of input_generation=$_zrush_input_gen)"
+    _zrush_log "$1: pending (quiet-period flush of input_generation=$_zrush_input_gen)"
     _zrush_send_flush
   else
-    _zlog "$1: pending (waiting for plan input_generation=$_zrush_input_gen)"
+    _zrush_log "$1: pending (waiting for plan input_generation=$_zrush_input_gen)"
   fi
   return 0
 }
@@ -3524,7 +3524,7 @@ _zrush_release_dispatch() {  # $1=unbound dispatch widget name
 }
 
 # Resolve key:<name> into bindable sequences using terminfo plus both CSI/SS3 arrows.
-_zrush_key_seqs() {  # $1=key:<name> -> reply=(sequences...)
+_zrush_key_seqs() {  # $1=key:<name> -> REPLY_SEQS=(sequences...)
   emulate -L zsh
   local name=${1#key:}
   local -a seqs=()
@@ -3541,8 +3541,8 @@ _zrush_key_seqs() {  # $1=key:<name> -> reply=(sequences...)
     delete)    seqs=( "${terminfo[kdch1]:-}" ) ;;
     *) return 1 ;;
   esac
-  typeset -ga reply=( ${(u)seqs:#} )   # remove empty entries and duplicates
-  (( $#reply > 0 ))
+  typeset -ga REPLY_SEQS=( ${(u)seqs:#} )   # remove empty entries and duplicates
+  (( $#REPLY_SEQS > 0 ))
 }
 
 # Bind one key sequence to an action's dispatch widget.
@@ -3575,7 +3575,7 @@ _zrush_apply_keybinds() {
   typeset -gA _zrush_new_bound=()
   local -i i
   local action spec s
-  local -a reply
+  local -a REPLY_SEQS
   for (( i = 1; i + 1 <= $#kb; i += 2 )); do
     action=$kb[i] spec=$kb[i+1]
     case $spec in
@@ -3584,7 +3584,7 @@ _zrush_apply_keybinds() {
         ;;
       key:*)
         if _zrush_key_seqs $spec; then
-          for s in "${(@)reply}"; do
+          for s in "${(@)REPLY_SEQS}"; do
             _zrush_bind_one $action "$s"
           done
         else
@@ -3608,7 +3608,7 @@ _zrush_apply_keybinds() {
         p=${_zrush_dsp_prev[$w]:-}
         if builtin bindkey -M main -- "$seq" ${p:-undefined-key}; then
           _zrush_release_dispatch $w
-          _zlog "keybinds: restored ${(qqqq)seq} -> ${p:-undefined-key}; released $w"
+          _zrush_log "keybinds: restored ${(qqqq)seq} -> ${p:-undefined-key}; released $w"
         fi
       fi
     fi
@@ -3719,7 +3719,7 @@ _zrush_init() {
 
   _zrush_enabled=1
   _zrush_installed=1
-  _zlog "init: enabled (bin=$ZRUSH_BIN stamp=$ZRUSH_BUILD_STAMP)"
+  _zrush_log "init: enabled (bin=$ZRUSH_BIN stamp=$ZRUSH_BUILD_STAMP)"
   return 0
 }
 

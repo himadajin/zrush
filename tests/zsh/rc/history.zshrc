@@ -15,11 +15,11 @@ compinit -u -d ${ZRUSH_TEST_TMP:-${TMPDIR:-/tmp}}/zcompdump-zrush-histtest
 source <($ZRUSH_REAL_BIN init zsh)
 
 # Test-only dump widgets (see tests/zsh/rc/minimal.zshrc for the ^Xb/^Xp precedent).
-_zrt_dump_buffer() { _zlog "TESTBUF=${(qqqq)BUFFER}" }
+_zrt_dump_buffer() { _zrush_log "TESTBUF=${(qqqq)BUFFER}" }
 zle -N _zrt-dump-buffer _zrt_dump_buffer
 bindkey '^Xb' _zrt-dump-buffer
 
-_zrt_dump_postdisplay() { _zlog "TESTPOST=${(qqqq)POSTDISPLAY}" }
+_zrt_dump_postdisplay() { _zrush_log "TESTPOST=${(qqqq)POSTDISPLAY}" }
 zle -N _zrt-dump-postdisplay _zrt_dump_postdisplay
 bindkey '^Xp' _zrt-dump-postdisplay
 
@@ -27,7 +27,7 @@ bindkey '^Xp' _zrt-dump-postdisplay
 # BUFFER/POSTDISPLAY alone -- several scenarios need to tell a history listing
 # apart from a completion listing, or confirm the kind resets to 'none'
 # (behavior.md "History Menu").
-_zrt_dump_kind() { _zlog "TESTKIND=kind=$_zrush_plan_kind sel=$_zrush_selected listing=$_zrush_listing npos=$_zrush_plan_npos" }
+_zrt_dump_kind() { _zrush_log "TESTKIND=kind=$_zrush_plan_kind sel=$_zrush_selected listing=$_zrush_listing npos=$_zrush_plan_npos" }
 zle -N _zrt-dump-kind _zrt_dump_kind
 bindkey '^Xk' _zrt-dump-kind
 
@@ -37,7 +37,7 @@ bindkey '^Xk' _zrt-dump-kind
 # A generation of 0 is the single unusable state (an invalid latch and a dirty
 # index are one thing), so there is no separate dirty field to dump
 # (behavior.md "History Menu").
-_zrt_dump_hist() { _zlog "TESTHIST=gen=$_zrush_hist_gen head=$_zrush_hist_head count=$_zrush_hist_count unacked=$_zrush_hist_unacked" }
+_zrt_dump_hist() { _zrush_log "TESTHIST=gen=$_zrush_hist_gen head=$_zrush_hist_head count=$_zrush_hist_count unacked=$_zrush_hist_unacked" }
 zle -N _zrt-dump-hist _zrt_dump_hist
 bindkey '^Xi' _zrt-dump-hist
 
@@ -54,7 +54,7 @@ bindkey '^Xl' backward-char
 
 # ^Xz: CURSOR position, for scenarios that need to confirm a delegated widget
 # actually moved the cursor, not just that BUFFER text was left alone.
-_zrt_dump_cursor() { _zlog "TESTCUR=$CURSOR" }
+_zrt_dump_cursor() { _zrush_log "TESTCUR=$CURSOR" }
 zle -N _zrt-dump-cursor _zrt_dump_cursor
 bindkey '^Xz' _zrt-dump-cursor
 
@@ -66,7 +66,7 @@ bindkey '^Xz' _zrt-dump-cursor
 _zrt_dump_fds() {
   local -i pending=0
   [[ $_zrush_input_wait == event ]] && pending=1
-  _zlog "TESTFDS=gen=$_zrush_input_gen pending=$pending collect=$_zrush_collect_gen rfd=$_zrush_rfd wfd=$_zrush_wfd pty=${_zrush_pty:-<none>}"
+  _zrush_log "TESTFDS=gen=$_zrush_input_gen pending=$pending collect=$_zrush_collect_gen rfd=$_zrush_rfd wfd=$_zrush_wfd pty=${_zrush_pty:-<none>}"
 }
 zle -N _zrt-dump-fds _zrt_dump_fds
 bindkey '^Xt' _zrt-dump-fds
@@ -74,7 +74,7 @@ bindkey '^Xt' _zrt-dump-fds
 # ^Xw: persistent-worker lifecycle state, the same dump minimal.zshrc carries,
 # for the history-rc scenarios that assert on request/generation accounting.
 _zrt_dump_worker() {
-  _zlog "TESTWORKER=ready=$_zrush_worker_ready seq=$_zrush_request_seq candgen=$_zrush_cand_gen_seq latch=$_zrush_cc_cand_gen staged=$#_zrush_cc_staged failures=$_zrush_worker_failures disabled=$_zrush_disabled reason=$_zrush_disable_reason stale=$_zrush_stale_disabled warned=$_zrush_worker_warned buildwarned=$_zrush_build_warned following=$_zrush_build_following verifying=$_zrush_build_verifying stopping=$_zrush_worker_stopping tainted=$_zrush_worker_runtime_tainted rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd control=$_zrush_worker_control_wfd ack=$_zrush_worker_ack_fd pending=$#_zrush_worker_pending runtime=${_zrush_worker_runtime_dir:-<none>}"
+  _zrush_log "TESTWORKER=ready=$_zrush_worker_ready seq=$_zrush_request_seq candgen=$_zrush_cand_gen_seq latch=$_zrush_cc_cand_gen staged=$#_zrush_cc_staged failures=$_zrush_worker_failures disabled=$_zrush_disabled reason=$_zrush_disable_reason stale=$_zrush_stale_disabled warned=$_zrush_worker_warned buildwarned=$_zrush_build_warned following=$_zrush_build_following verifying=$_zrush_build_verifying stopping=$_zrush_worker_stopping tainted=$_zrush_worker_runtime_tainted rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd control=$_zrush_worker_control_wfd ack=$_zrush_worker_ack_fd pending=$#_zrush_worker_pending runtime=${_zrush_worker_runtime_dir:-<none>}"
 }
 zle -N _zrt-dump-worker _zrt_dump_worker
 bindkey '^Xw' _zrt-dump-worker
@@ -90,9 +90,9 @@ bindkey '^Xq' _zrt-teardown-worker
 _zrt_dump_newest_event() {
   local event
   for event in "${(@k)history}"; do
-    [[ $history[$event] == 'echo newest' ]] && { _zlog "TESTEVENT=$event"; return 0 }
+    [[ $history[$event] == 'echo newest' ]] && { _zrush_log "TESTEVENT=$event"; return 0 }
   done
-  _zlog 'TESTEVENT=<missing>'
+  _zrush_log 'TESTEVENT=<missing>'
 }
 zle -N _zrt-dump-newest-event _zrt_dump_newest_event
 bindkey '^Xe' _zrt-dump-newest-event

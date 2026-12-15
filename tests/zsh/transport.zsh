@@ -190,13 +190,13 @@ unset ZDOTDIR
       _zrush_netstring_take "$_zrush_worker_txq[1]"
       eq "complete frame" "$REPLY_REST" ''
       _zrush_decode_fields "$REPLY" || note "cannot decode request"
-      eq "field count" $#reply 6
-      eq "kind" "$reply[1]" store
-      eq "wire id" "$reply[2]" "$_zrush_request_seq"
-      eq "slot" "$reply[3]" live
-      eq "candidate generation" "$reply[4]" 7
-      eq "input generation" "$reply[5]" 9
-      eq "payload" "$reply[6]" "$PAYLOAD"
+      eq "field count" $#REPLY_FIELDS 6
+      eq "kind" "$REPLY_FIELDS[1]" store
+      eq "wire id" "$REPLY_FIELDS[2]" "$_zrush_request_seq"
+      eq "slot" "$REPLY_FIELDS[3]" live
+      eq "candidate generation" "$REPLY_FIELDS[4]" 7
+      eq "input generation" "$REPLY_FIELDS[5]" 9
+      eq "payload" "$REPLY_FIELDS[6]" "$PAYLOAD"
       _zrush_worker_txq=()
       REPLY=overwritten-by-flush
       return $FLUSH_STATUS

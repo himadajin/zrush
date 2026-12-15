@@ -915,7 +915,7 @@ impl Host {
         );
     }
 
-    /// Epoch stamp of the first log line containing `needle`; `_zlog` prefixes
+    /// Epoch stamp of the first log line containing `needle`; `_zrush_log` prefixes
     /// every line with `[pid EPOCHREALTIME]`.
     fn log_epoch_of(&self, needle: &str) -> Option<f64> {
         let bytes = fs::read(&self.log).ok()?;

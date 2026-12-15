@@ -240,24 +240,24 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       _zrush_namespace_collect
       local namespace_first=$REPLY
       _zrush_decode_fields "$namespace_first" || namespace_wire=0
-      local -a namespace_tuple=( "${(@)reply}" ) namespace_names=() namespace_sorted=()
+      local -a namespace_tuple=( "${(@)REPLY_FIELDS}" ) namespace_names=() namespace_sorted=()
       (( $#namespace_tuple == 5 )) || namespace_wire=0
       _zrush_decode_fields "$namespace_tuple[1]" || namespace_wire=0
-      namespace_names=( "${(@)reply}" )
+      namespace_names=( "${(@)REPLY_FIELDS}" )
       () { local LC_ALL=C; namespace_sorted=( ${(o)namespace_names} ) }
       [[ "${(pj:\0:)namespace_names}" == "${(pj:\0:)namespace_sorted}" \
          && ${namespace_names[(Ie)zrt_ns_a]} -gt 0 && ${namespace_names[(Ie)zrt_ns_b]} -gt 0 ]] || namespace_wire=0
       _zrush_decode_fields "$namespace_tuple[2]" || namespace_wire=0
-      namespace_names=( "${(@)reply}" )
+      namespace_names=( "${(@)REPLY_FIELDS}" )
       () { local LC_ALL=C; namespace_sorted=( ${(o)namespace_names} ) }
       [[ "${(pj:\0:)namespace_names}" == "${(pj:\0:)namespace_sorted}" \
          && ${namespace_names[(Ie)zrt_ns_f_a]} -gt 0 && ${namespace_names[(Ie)zrt_ns_f_b]} -gt 0 \
          && ${namespace_names[(Ie)_zrush_hidden_fixture]} -eq 0 ]] || namespace_wire=0
       _zrush_decode_fields "$namespace_tuple[3]" || namespace_wire=0
-      namespace_names=( "${(@)reply}" )
+      namespace_names=( "${(@)REPLY_FIELDS}" )
       (( ${namespace_names[(Ie)echo]} > 0 )) || namespace_wire=0
       _zrush_decode_fields "$namespace_tuple[4]" || namespace_wire=0
-      namespace_names=( "${(@)reply}" )
+      namespace_names=( "${(@)REPLY_FIELDS}" )
       (( ${namespace_names[(Ie)if]} > 0 )) || namespace_wire=0
       [[ $namespace_tuple[5] == /zrt/bin:/zrt/sbin ]] || namespace_wire=0
       _zrush_namespace_collect
@@ -348,8 +348,8 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       local bootstrap_frame
       for bootstrap_frame in "${(@)_zrush_worker_txq}"; do
         wire_fields "$bootstrap_frame" || namespace_wire=0
-        bootstrap_kinds+=( "$reply[1]" )
-        [[ $reply[1] == namespace-snapshot || $reply[1] == store ]] && bootstrap_ids+=( "$reply[2]" )
+        bootstrap_kinds+=( "$REPLY_FIELDS[1]" )
+        [[ $REPLY_FIELDS[1] == namespace-snapshot || $REPLY_FIELDS[1] == store ]] && bootstrap_ids+=( "$REPLY_FIELDS[2]" )
       done
       [[ "${(j: :)bootstrap_kinds}" == 'hello namespace-snapshot store' \
          && $bootstrap_ids[1] -lt $bootstrap_ids[2] ]] || namespace_wire=0
@@ -438,9 +438,9 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       builtin cd -q $saved_pwd
       ZRUSH_CFG_SYNTAX_ENABLED=
       local -a golden_input=()
-      wire_fields "$frame_input" && golden_input=( "${(@)reply}" ) || syn_off_wire=0
+      wire_fields "$frame_input" && golden_input=( "${(@)REPLY_FIELDS}" ) || syn_off_wire=0
       if wire_fields "${_zrush_worker_txq[1]:-}"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         (( $#hf == $#golden_input )) || syn_off_wire=0
         local -i fi
         for (( fi = 1; fi <= $#golden_input; ++fi )); do

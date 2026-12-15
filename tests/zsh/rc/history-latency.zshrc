@@ -41,10 +41,10 @@ _zrush_lat_resync() { print -sr -- 'echo needle-latency-target' }
 # emit no checkpoint of their own (no new event, index not ready).
 functions[_zrush_precmd_latorig]=$functions[_zrush_precmd]
 _zrush_precmd() {
-  _zlog "MEAS-precmd"
+  _zrush_log "MEAS-precmd"
   _zrush_precmd_latorig "$@"
   local -i _zrt_st=$?
-  _zlog "MEAS-precmd-end"
+  _zrush_log "MEAS-precmd-end"
   return $_zrt_st
 }
 

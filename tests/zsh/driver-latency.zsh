@@ -25,7 +25,7 @@
 # Measurements:
 #   first-paint: elapsed time from key sequence to expected pty text after stripping
 #                SGR and its padding, with roughly 10ms zselect resolution
-#   breakdown  : ZRUSH_LOG intervals, keyed off zsh's own _zlog checkpoints
+#   breakdown  : ZRUSH_LOG intervals, keyed off zsh's own _zrush_log checkpoints
 #                matching, ranking, layout, and render-plan construction happen
 #                in the persistent Rust worker, and so does the quiet period:
 #                the quiet-period bucket runs from the input notification this
@@ -265,7 +265,7 @@ paint_break_hit_case() {  # needs one preceding command-position collection (see
 # when the worker accepts the notification, without waiting for the quiet
 # period, so it is measured apart from first-paint rather than as a phase of it.
 #
-# The number is ZRUSH_LOG-timed: _zlog stamps every line with the same
+# The number is ZRUSH_LOG-timed: _zrush_log stamps every line with the same
 # EPOCHREALTIME clock this driver reads, so the applied checkpoint is
 # subtracted from the moment the keystroke was written and none of the pty
 # polling resolution enters it. What it therefore covers is the key reaching
@@ -345,7 +345,7 @@ key_event_case() {  # host-label case-label prefix final-key [trials] [event]
 typeset -g MEAS_RC=$WORK/meas.zsh
 cat > $MEAS_RC <<'EOF'
 functions[_zrush_send_input_orig]=$functions[_zrush_send_input]
-_zrush_send_input() { _zlog "MEAS-notify"; _zrush_send_input_orig "$@" }
+_zrush_send_input() { _zrush_log "MEAS-notify"; _zrush_send_input_orig "$@" }
 print MEAS-READY
 EOF
 

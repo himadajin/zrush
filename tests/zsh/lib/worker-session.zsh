@@ -2,7 +2,7 @@
 # Tests can inspect the outbound queue or pass frames to the real receiver.
 # The caller owns the fd and any stubs used by its scenario.
 
-wire_fields() {  # $1=frame -> reply=(fields)
+wire_fields() {  # $1=frame -> REPLY_FIELDS=(fields)
   emulate -L zsh
   _zrush_netstring_take "$1" || return 1
   _zrush_decode_fields "$REPLY"
