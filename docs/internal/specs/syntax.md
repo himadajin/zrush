@@ -45,7 +45,9 @@ lexer が返す種別は次のとおり。
   redirect の後ろの word は command position を開始しない。
 - single quote は次の single quote まで、double quote は次の double quote まで、`$'...'` は
   `$` から対応する single quote までを一つの quote 範囲とする。終端が無い場合は buffer の末尾までとする。
-- `\` とその直後の byte は `Escape` とする。quote 内でも同じ範囲 token を返す。
+- `\` とその直後の 1 文字を `Escape` とする。文字は「Input and offsets」と同じ単位で数え、
+  buffer 末尾の `\` はそれだけを範囲とする。double quote と `$'...'` の中でも同じ扱いとする。
+  通常の single quote の中では `\` は文字どおりに扱い、`Escape` を返さず、直後の `'` も終端とする。
 - `$(...)` と `${...}` は対応する終端までを `Substitution` とする。内部を再帰的に分類しないが、
   内部の quote と同じ構文境界を認識して終端を誤らせない。
 - `interactive_comments` が有効で、`#` が word の先頭に現れた場合、行末までを `Comment` とする。
@@ -71,9 +73,10 @@ snapshot は alias／function／builtin／reserved の名前集合と `$PATH` �
 `$commands` や PATH directory の列挙結果・mtime は snapshot に含めず、filesystem 由来の情報は resolver が取得する。
 `PWD`、`cwd`、`interactive_comments` も snapshot の一部ではなく、必要な呼び出しごとの context として分離する。
 
-`NAME=` または `NAME=value` の unquoted name prefix を持ち、command position にある word は
-`Assignment` とする。assignment の後ろでは command position を維持する。
-command position 以外で unquoted `-` から始まる二文字以上の word は `Option` とする。
+command position にあり、引用されていない `NAME=` から始まる word は `Assignment` とする。
+`X="a b"` のように値を引用しても、後ろの command position を維持する。
+command position 以外で、引用されていない `-` から始まる二文字以上の word は `Option` とする。
+`--out="a b"` のように先頭の `-` より後ろを引用してもよい。
 その他の argument word は `Word` とする。
 
 ## Literal paths and resolution

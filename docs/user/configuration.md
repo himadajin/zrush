@@ -56,7 +56,7 @@ comment      = "fg=black,bold"      # # から行末(interactive_comments 有効
 single-quote = "fg=yellow"          # '...'
 double-quote = "fg=yellow"          # "..."
 dollar-quote = "fg=cyan"            # $'...'
-escape       = "fg=cyan"            # \ とその次の 1 文字
+escape       = "fg=cyan"            # \ とその次の 1 文字（通常の '...' 内を除く）
 substitution = ""                   # $(...) / ${...}
 path         = "underline"          # 実在するパス
 

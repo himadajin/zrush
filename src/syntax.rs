@@ -230,17 +230,17 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
                         // This is an argument consumed by the wrapper, not
                         // the command that follows it.
                         precommand_value = false;
-                    } else if is_option_word(word, raw_word) {
+                    } else if is_option_word(raw_word) {
                         kind = TokenKind::Option;
                         precommand_value = precommand_takes_value(wrapper, raw_word);
-                    } else if is_assignment(word, raw_word) {
+                    } else if is_assignment(raw_word) {
                         kind = TokenKind::Assignment;
                     } else {
                         kind = resolve_command(word, raw_word, snapshot, cwd, resolver);
                         command_position = false;
                         precommand = None;
                     }
-                } else if command_position && is_assignment(word, raw_word) {
+                } else if command_position && is_assignment(raw_word) {
                     kind = TokenKind::Assignment;
                 } else if command_position {
                     if let Some(wrapper) = precommand_kind(word, raw_word) {
@@ -254,7 +254,7 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
                         kind = resolve_command(word, raw_word, snapshot, cwd, resolver);
                         command_position = false;
                     }
-                } else if is_option_word(word, raw_word) {
+                } else if is_option_word(raw_word) {
                     kind = TokenKind::Option;
                 }
 
@@ -381,14 +381,11 @@ fn precommand_takes_value(precommand: Precommand, option: &[u8]) -> bool {
     }
 }
 
-fn is_option_word(word: &RawWord, raw_word: &[u8]) -> bool {
-    word.plain && raw_word.len() > 1 && raw_word[0] == b'-'
+fn is_option_word(raw_word: &[u8]) -> bool {
+    raw_word.len() > 1 && raw_word[0] == b'-'
 }
 
-fn is_assignment(word: &RawWord, raw_word: &[u8]) -> bool {
-    if !word.plain {
-        return false;
-    }
+fn is_assignment(raw_word: &[u8]) -> bool {
     let Some(equal) = raw_word.iter().position(|byte| *byte == b'=') else {
         return false;
     };
@@ -630,32 +627,41 @@ fn flush_word(lexed: &mut Lexed, word: &mut Option<WordBuilder>, end: usize) {
     lexed.words.push(raw);
 }
 
+fn escape_end(input: &[u8], start: usize) -> usize {
+    let next = start + 1;
+    // Bound UTF-8 validation to one scalar's maximum byte length.
+    let prefix = &input[next..(next + 4).min(input.len())];
+    let Some(chunk) = prefix.utf8_chunks().next() else {
+        return next;
+    };
+    next + chunk
+        .valid()
+        .chars()
+        .next()
+        .map_or(chunk.invalid().len(), char::len_utf8)
+}
+
 fn scan_escape(input: &[u8], start: usize, builder: &mut WordBuilder, dollar_quote: bool) -> usize {
     builder.quoted();
+    let end = escape_end(input, start);
     builder.decorations.push(RawDecoration {
         kind: TokenKind::Escape,
         start,
-        end: (start + 2).min(input.len()),
+        end,
     });
-    if start + 1 >= input.len() {
+    let escaped = &input[start + 1..end];
+    if escaped.is_empty() {
         builder.not_literal();
-        return input.len();
-    }
-    if dollar_quote {
+    } else if dollar_quote {
         if let Some((decoded, consumed)) = decode_dollar_escape(&input[start + 1..]) {
             builder.raw(&decoded);
-            start + 1 + consumed
-        } else {
-            builder.not_literal();
-            start + 2
+            return start + 1 + consumed;
         }
-    } else {
-        let next = input[start + 1];
-        if next != b'\n' {
-            builder.raw(&[next]);
-        }
-        start + 2
+        builder.not_literal();
+    } else if escaped != b"\n" {
+        builder.raw(escaped);
     }
+    end
 }
 
 fn scan_single_quote(
@@ -755,9 +761,10 @@ fn scan_substitution(input: &[u8], start: usize, builder: &mut WordBuilder) -> u
     let mut i = start + 2;
     while i < input.len() {
         match input[i] {
-            b'\\' => i = (i + 2).min(input.len()),
-            b'\'' => i = skip_quote(input, i, b'\''),
-            b'"' => i = skip_quote(input, i, b'"'),
+            b'\\' => i = escape_end(input, i),
+            b'\'' => i = skip_quote(input, i, false),
+            b'"' => i = skip_quote(input, i, true),
+            b'$' if input.get(i + 1) == Some(&b'\'') => i = skip_quote(input, i + 1, true),
             byte if byte == opening => {
                 depth += 1;
                 i += 1;
@@ -780,11 +787,12 @@ fn scan_substitution(input: &[u8], start: usize, builder: &mut WordBuilder) -> u
     i
 }
 
-fn skip_quote(input: &[u8], start: usize, quote: u8) -> usize {
+fn skip_quote(input: &[u8], start: usize, allow_escapes: bool) -> usize {
+    let quote = input[start];
     let mut i = start + 1;
     while i < input.len() {
-        if input[i] == b'\\' {
-            i = (i + 2).min(input.len());
+        if allow_escapes && input[i] == b'\\' {
+            i = escape_end(input, i);
         } else if input[i] == quote {
             return i + 1;
         } else {
@@ -1034,6 +1042,66 @@ mod tests {
                 TokenKind::Option,
             ]
         );
+    }
+
+    #[test]
+    fn quoted_values_keep_the_assignment_and_option_prefixes() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds(br#"X="a b" echo --out="a b""#, false),
+            [Assignment, DoubleQuote, Builtin, Option, DoubleQuote]
+        );
+        assert_eq!(
+            kinds(br"sudo --user='a b' X=a\ b echo", false),
+            [Precommand, Option, SingleQuote, Assignment, Escape, Builtin]
+        );
+        for input in [b"'X'=a".as_slice(), br"X\=a", br#"X"Y"=a"#] {
+            assert!(!kinds(input, false).contains(&Assignment), "{input:?}");
+        }
+        assert_eq!(
+            kinds(br#"echo "-v" \-x -"#, false),
+            [Builtin, Word, DoubleQuote, Word, Escape, Word]
+        );
+    }
+
+    #[test]
+    fn escapes_span_one_complete_lossy_character_after_the_backslash() {
+        let snapshot = snapshot();
+        let mut resolver = PathResolver::default();
+        let mut context = LexContext::new(&snapshot, b".", false, &mut resolver);
+        for (input, start, end) in [
+            (r"echo \éx".as_bytes(), 5, 7),
+            (r"echo \あ".as_bytes(), 5, 7),
+            (r"echo \🍵".as_bytes(), 5, 7),
+            (r#"echo "\あ""#.as_bytes(), 6, 8),
+            (r"echo $'\あ'".as_bytes(), 7, 9),
+            (b"echo \\\xe3\x81 ", 5, 7),
+            (b"echo \\\xf0\x9f\x8d", 5, 7),
+            (b"echo \\", 5, 6),
+        ] {
+            let spans: Vec<_> = analyze(input, &mut context)
+                .into_iter()
+                .filter(|token| token.kind == TokenKind::Escape)
+                .map(|token| token.span)
+                .collect();
+            assert_eq!(spans, [CharSpan::new(start, end)], "{input:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_single_quotes_keep_backslashes_literal_inside_and_outside_substitutions() {
+        use TokenKind::*;
+        assert_eq!(kinds(br"echo 'a\b'", false), [Builtin, Word, SingleQuote]);
+        for input in [
+            br"echo $(echo 'a\') tail".as_slice(),
+            br"echo $(echo $'a\')b') tail",
+        ] {
+            assert_eq!(
+                kinds(input, false),
+                [Builtin, Word, Substitution, Word],
+                "{input:?}"
+            );
+        }
     }
 
     #[test]
