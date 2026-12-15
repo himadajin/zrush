@@ -9,11 +9,11 @@ Each `reject/<name>/` directory contains `args` and `payload`.
 Each `reject-plan/<name>/` directory contains only `plan`.
 Each `encode/<name>/` directory contains `argv`, `hits`, `dscr`, `expected`, and an optional `env`.
 Each `message/<name>/` directory contains a single `frame`.
-The runner drives each vector through one persistent `zrush worker` session as the contract's requests: one `store` or `history-snapshot` write (request_id 1, generation 1) carrying `payload`, followed by either the input-bound completion flow or a history `plan` referencing the last history generation.
+The Rust runner drives each `plan/` and `reject/` vector through one persistent `zrush worker` session. A `store`, `history-snapshot` or `history-append` write (request_id 1, generation 1) carries `payload`, followed by either the input-bound completion flow or a history `plan` referencing the last history generation.
 A `store` write is bound to the worker's current input, so its session opens with an `input` notification (input_generation 1) whose quiet period outlives the exchange; the `store` settles it, and the resulting `plan-ready` trails the `store`'s terminal `ok`.
 `args` contains flags and their values only.
 
-Two flags select what the session does with `payload` rather than what the `plan` computes:
+These flags select the write and configure the subsequent requests.
 
 | flag | meaning |
 |---|---|
@@ -25,10 +25,14 @@ Two flags select what the session does with `payload` rather than what the `plan
 An `append` file adds a `history-append` (request_id 2, generation 2) between the write and the `plan`, so a vector can fix how appended records order and dedup against the snapshot's.
 `history_limit` is specific to the history `plan`. Both `plan` and `completion` requests carry `offset` and `selected`; the runner supplies defaults where listed. Completion vectors use `--trailing-space` on their `input` notification instead.
 
-Reject vectors expect that session to answer with a terminal response per request, exactly one of which is an `error`.
-A candidate-stream framing violation fails the write with `invalid-payload`, and a `history-append` against the uninitialized index fails it with `unknown-generation`; either leaves no generation for the `plan` to reference (`unknown-generation`).
-A failed `store` settles nothing, so the `plan-ready` above appears only in the sessions whose `store` is accepted.
-A malformed request shape or scalar writes fine and fails the `plan` itself with `invalid-request`.
+Each `reject/` vector expects `ready`, a reply to the history write and an error reply to the history `plan`. The worker exits successfully at EOF.
+
+| Rejected input | Write reply | Plan reply |
+|---|---|---|
+| Unterminated candidate stream | `invalid-payload` | `unknown-generation` |
+| Append to an uninitialized history index | `unknown-generation` | `unknown-generation` |
+| Malformed plan shape or scalar | `ok` | `invalid-request` |
+
 Vector names use kebab case and describe the rule being fixed.
 
 ## File format
@@ -111,7 +115,6 @@ The Rust runner reads no vector here; it only holds every `frame` to the canonic
 ## Who checks what
 
 `cargo test` checks `plan/`, `reject/`, and `reject-plan/` against the Rust worker and the `wire` reference parser.
-Reject vectors structurally validate exactly the handshake `ready` plus the terminal in-band responses of the session's `store` and `plan`; no process exit 2/3 compatibility is tested.
 Both runners independently implement the file format above, check every corpus file for canonical spelling, and hold their own codec to a round trip over arbitrary byte strings.
 `zsh -f tests/zsh/vectors.zsh` checks `encode/` against the zsh encoder `_zrush_encode_batch`,
 and the same `plan/` and `reject-plan/` corpus against the independent zsh decoder

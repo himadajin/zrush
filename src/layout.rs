@@ -28,8 +28,7 @@ use crate::record::{Batch, Candidate};
 use crate::span::CharSpan;
 use crate::wire::{Navigation as Nav, Role, Transition, Window};
 
-/// Column cap and gutter width: Rust-internal constants, not part of the
-/// protocol (cli-protocol.md "列数").
+/// See cli-protocol.md "Display Row Contents".
 const MAX_COLS: usize = 8;
 const GUTTER: usize = 2;
 
@@ -599,9 +598,7 @@ fn build_navigation(bounds: &[GroupBounds], window: Window, style: Style) -> Vec
         .collect()
 }
 
-/// Group key resolution (cli-protocol.md "グループ分割"): `J` takes
-/// priority over `X`; `J == "-default-"` (compsys's default group name)
-/// reads as no key. Empty key means "no group / no heading".
+/// See cli-protocol.md "Display Row Contents".
 fn group_key<'a>(batch: &Batch<'a>) -> &'a [u8] {
     if !batch.j.is_empty() {
         if batch.j == b"-default-" {
@@ -614,10 +611,7 @@ fn group_key<'a>(batch: &Batch<'a>) -> &'a [u8] {
     }
 }
 
-/// Heading text resolution (cli-protocol.md "見出しテキスト"): the
-/// opposite priority from `group_key` -- `X` first, falling back to `J`.
-/// Only meaningful when the group's key (from the same batch) is
-/// non-empty; callers must not call this for an empty-key group.
+/// Call only for a nonempty group key. The lookup order differs from `group_key`.
 fn heading_text<'a>(batch: &Batch<'a>) -> &'a [u8] {
     if !batch.x.is_empty() {
         batch.x
@@ -632,12 +626,7 @@ fn group_gmaxw(width: usize, max_member_width: usize) -> usize {
     max_member_width.min(width).max(1)
 }
 
-/// Grid dimensions for one group (cli-protocol.md "列数"/"行数"):
-/// `cols = clamp(floor((width+2)/(gmaxw+2)), 1, max_cols)`,
-/// `grows = ceil(members/cols)` clamped to the row budget,
-/// `gcount = min(cols*grows, members)`,
-/// then `cols` is recompressed to `ceil(gcount/grows)` so a shrunken
-/// `grows` never leaves trailing empty columns.
+/// Grid dimensions for one group (cli-protocol.md "Display Row Contents").
 ///
 /// Preconditions (upheld by `build`'s budget bookkeeping, not re-checked
 /// here): `members >= 1` and `budget >= 1` -- a zero budget must never
@@ -660,11 +649,8 @@ fn grid_dims(
     (cols, grows, gcount)
 }
 
-/// Replace every C0 control byte and DEL with a space (cli-protocol.md
-/// "制御バイト→スペース正規化"), applied to both candidate cell text and
-/// heading text. One byte maps to one byte, so char offsets computed on
-/// the original text stay valid. Zero-copy when there is nothing to
-/// replace.
+/// Display normalization preserves offsets and borrows unchanged text.
+/// See cli-protocol.md "Display Row Contents".
 fn normalize_control_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
     if bytes.iter().any(|&b| is_control_byte(b)) {
         Cow::Owned(
@@ -775,7 +761,7 @@ fn display_width(bytes: &[u8]) -> usize {
 }
 
 /// Truncate `bytes` to the maximal original-byte prefix whose lossy
-/// display width fits `budget` (cli-protocol.md "切り詰め"). Returns
+/// display width fits `budget` (cli-protocol.md "Display Row Contents"). Returns
 /// `(prefix, prefix's display width, prefix's char count)`; the returned
 /// slice is always a subslice of `bytes` (no re-encoding).
 fn truncate_to_width(bytes: &[u8], budget: usize) -> (&[u8], usize, usize) {
@@ -1074,9 +1060,7 @@ mod tests {
 
     #[test]
     fn duplicate_candidates_are_retained_not_deduplicated() {
-        // cli-protocol.md "重複候補...除去せずそのまま送ってよい...Rust
-        // も重複除去しない": two byte-identical candidates must still
-        // occupy two distinct positions.
+        // See cli-protocol.md "compsys Capture Profile".
         let batches = [batch(b"", b"")];
         let cands = [cand(b"git", None, None, 0), cand(b"git", None, None, 0)];
         let plan = build(&cands, &batches, &spans_none(2), 10, 40);

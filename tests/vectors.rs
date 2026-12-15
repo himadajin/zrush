@@ -493,12 +493,7 @@ fn reject_vectors_match_expected_in_band_errors() {
         let name = vector_name(&path);
         let output = run_vector_raw(&path);
         let frames = decode_strict(&output.stdout);
-        // A vector is rejected by exactly one of the history write or the
-        // history-only plan. A bad payload fails the write (request_id 1) with
-        // `invalid-payload`, and an append against the uninitialized index
-        // fails it with `unknown-generation`; either way the plan (request_id
-        // 2) has no generation to reference. Bad plan scalars or shapes write
-        // the snapshot successfully and fail the plan itself.
+        // A rejected write leaves the following plan without a generation.
         let write_reply: &[u8] = if name.ends_with("nonterminated-stdin") {
             b"invalid-payload"
         } else if vector_source(&path) == *"history-append" {

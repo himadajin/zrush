@@ -63,8 +63,7 @@ pub(crate) fn compute(
     // every match, not just the ones the grid ends up displaying
     // (cli-protocol.md "common-prefix Semantics").
     let mut prefix_texts: Vec<&[u8]> = Vec::new();
-    // cli-protocol.md "隠し候補の除外": excluded before tier classification, so
-    // hidden files reach neither the listing nor common-prefix.
+    // See cli-protocol.md "Matching and Ranking Semantics".
     let hidden_opt_in = params.query.first() == Some(&b'.');
     for idx in 0..source.candidate_count() {
         let cand = source.candidate(idx);
@@ -543,7 +542,7 @@ mod tests {
         assert_eq!(out, b"\x000\x000\x000\x000 0 0\0\0");
     }
 
-    /// cli-protocol.md "隠し候補の除外".
+    /// See cli-protocol.md "Matching and Ranking Semantics".
     #[test]
     fn hidden_file_candidates_are_excluded_until_the_query_opts_in() {
         let stdin = {
@@ -570,8 +569,7 @@ mod tests {
         assert_eq!(p.common_prefix, b".hidden");
     }
 
-    /// The exclusion mirrors what `globdots` adds in the capture fork, so it is
-    /// limited to file batches (cli-protocol.md "隠し候補の除外").
+    /// See cli-protocol.md "Matching and Ranking Semantics".
     #[test]
     fn hidden_exclusion_is_limited_to_file_batches() {
         let stdin = {
@@ -737,10 +735,7 @@ mod tests {
 
     #[test]
     fn control_bytes_are_normalized_for_display_but_raw_in_insertion_text() {
-        // cli-protocol.md "制御バイト→スペース正規化": every C0 byte and
-        // DEL becomes one space in the *display* text, and display width,
-        // padding, truncation and cell/highlight offsets are all measured
-        // on that normalized text; insertion text keeps the raw bytes.
+        // See cli-protocol.md "Display Row Contents".
         // One payload, two widths, so the untruncated and truncated
         // readings are pinned against the same candidates.
         const ESC_DEL_TAB: &[u8] = b"ab\x1bcd\x7fef\tgh"; // 11 bytes -> "ab cd ef gh"
