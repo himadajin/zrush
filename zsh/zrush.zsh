@@ -258,6 +258,7 @@ typeset -gA _zrush_reuse_staged=()   # request_id -> key epoch at enqueue
 # dirty index both mean the next menu op starts from a snapshot.
 typeset -gi _zrush_hist_gen=0      # generation the worker's index holds; 0 = cold
 typeset -gi _zrush_hist_head=0     # newest event number the index was told about
+typeset -gi _zrush_hist_tail=0     # oldest event number in the shell
 typeset -gi _zrush_hist_count=0    # ${#history} when that baseline was recorded
 typeset -gi _zrush_hist_unacked=0  # appends enqueued whose terminal response is outstanding
 # Bound on unacknowledged appends: past it the index goes dirty rather than
@@ -2803,7 +2804,7 @@ _zrush_apply_syntax() {
 # an invalid latch and a dirty index are one state, and both make the next menu
 # op start from a snapshot.
 _zrush_hist_reset() {
-  _zrush_hist_gen=0 _zrush_hist_head=0 _zrush_hist_count=0 _zrush_hist_unacked=0
+  _zrush_hist_gen=0 _zrush_hist_head=0 _zrush_hist_count=0 _zrush_hist_tail=0 _zrush_hist_unacked=0
   return 0
 }
 
@@ -2814,13 +2815,9 @@ _zrush_hist_invalidate() {  # reason
   _zrush_hist_reset
 }
 
-# The optimistic latch and the Level B baseline move together, at the moment a
-# write is enqueued (behavior.md "History Menu": a frame that never arrives
-# surfaces as the next query's unknown-generation, not as a silent stale index).
-# HISTCMD at that moment is head + 1, so head carries both halves of the
-# recorded (HISTCMD, ${#history}) pair.
-_zrush_hist_latch() {  # generation head count
-  _zrush_hist_gen=$1 _zrush_hist_head=$2 _zrush_hist_count=$3
+# See behavior.md "History Menu".
+_zrush_hist_latch() {  # generation head count tail
+  _zrush_hist_gen=$1 _zrush_hist_head=$2 _zrush_hist_count=$3 _zrush_hist_tail=$4
   return 0
 }
 
@@ -2837,7 +2834,7 @@ _zrush_hist_excluded() {  # line
 # Event numbers have gaps, so this walks the values -- never a decrement from
 # HISTCMD, and never `fc` output (multi-line entries break its line-oriented
 # format).
-_zrush_history_snapshot_payload() {  # -> REPLY = payload, REPLY_HEAD/REPLY_COUNT = the baseline it describes
+_zrush_history_snapshot_payload() {  # -> REPLY = payload, REPLY_HEAD/REPLY_COUNT/REPLY_TAIL = baseline
   emulate -L zsh
   # Byte-exact lengths for the payload ceiling below, as in _zrush_netstring.
   local LC_ALL=C
@@ -2846,6 +2843,7 @@ _zrush_history_snapshot_payload() {  # -> REPLY = payload, REPLY_HEAD/REPLY_COUN
   # (behavior.md "History Menu": the newest events may be excluded or cut).
   typeset -g REPLY_HEAD=$(( HISTCMD - 1 )) REPLY_COUNT=$#history
   local -a kv=( "${(@kv)history}" )   # one bulk expansion: event/line pairs, newest first
+  typeset -g REPLY_TAIL=${kv[-2]:-0}
   local event line block=b$'\1'
   local -i pending=0 size=0
   local -i total=3          # the leading b\1 and the trailing \0 below
@@ -2873,10 +2871,7 @@ _zrush_history_append_payload() {  # event line -> REPLY = payload bytes
   return 0
 }
 
-# Level A, once per prompt: O(1) continuity between the newest event and the
-# newest event the index was told about (behavior.md "History Menu" 更新経路).
-# Everything expensive -- ${#history}, the bulk expansion, the fingerprint --
-# stays out of the path a prompt with no new event takes.
+# See behavior.md "History Menu".
 _zrush_hist_reconcile() {
   emulate -L zsh
   setopt localoptions typesetsilent no_monitor no_notify
@@ -2894,19 +2889,25 @@ _zrush_hist_reconcile() {
     _zrush_hist_invalidate unacked
     return 0
   fi
+  local -i count=$#history tail=$_zrush_hist_tail
+  if (( count == _zrush_hist_count + 1 )); then
+    (( _zrush_hist_count )) || tail=$newest
+  elif (( count == _zrush_hist_count && tail > 0 )) &&
+       (( ! ${+history[$tail]} && ${+history[$(( tail + 1 ))]} )); then
+    (( ++tail ))
+  else
+    _zrush_hist_invalidate retention
+    return 0
+  fi
   local line=$history[$newest]
-  local -i count=$#history
-  # An excluded event sends no frame, but head and the baseline advance exactly
-  # as they would have: a snapshot would drop that same line, so the index stays
-  # exact and the exclusion never reads as a permanent discontinuity.
   if _zrush_hist_excluded "$line"; then
-    _zrush_hist_head=$newest _zrush_hist_count=$count
+    _zrush_hist_latch $_zrush_hist_gen $newest $count $tail
     _zlog "history: append skipped event=$newest (excluded)"
     return 0
   fi
   _zrush_history_append_payload $newest "$line"
   _zrush_request_history history-append "$REPLY" $newest || return 0
-  _zrush_hist_latch $REPLY $newest $count
+  _zrush_hist_latch $REPLY $newest $count $tail
   (( ++_zrush_hist_unacked ))
   return 0
 }
@@ -2963,7 +2964,7 @@ _zrush_open_history_menu() {  # ZLE widget context
   # (HISTCMD, ${#history}) as of the last enqueued write, and head is that
   # HISTCMD minus one. ${#history} is read only once the cheap halves agree.
   local payload= reason=
-  local -i cold=1 head=0 count=0
+  local -i cold=1 head=0 count=0 tail=0
   if (( _zrush_hist_gen <= 0 )); then
     reason=index
   elif (( HISTCMD - 1 != _zrush_hist_head )); then
@@ -2982,7 +2983,7 @@ _zrush_open_history_menu() {  # ZLE widget context
     # re-establishes the latch and the baseline together.
     _zrush_hist_reset
     _zrush_history_snapshot_payload
-    payload=$REPLY head=$REPLY_HEAD count=$REPLY_COUNT
+    payload=$REPLY head=$REPLY_HEAD count=$REPLY_COUNT tail=$REPLY_TAIL
   else
     _zlog "history: fingerprint warm (generation=$_zrush_hist_gen)"
   fi
@@ -2991,7 +2992,7 @@ _zrush_open_history_menu() {  # ZLE widget context
   if (( cold )) &&
      _zrush_worker_ensure_session &&
      _zrush_request_history history-snapshot "$payload"; then
-    _zrush_hist_latch $REPLY $head $count
+    _zrush_hist_latch $REPLY $head $count $tail
     _zrush_hist_unacked=0
   fi
   # cli-protocol.md "history profile": the whole buffer is the query (the

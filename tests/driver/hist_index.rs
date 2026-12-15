@@ -460,6 +460,56 @@ fn an_accepted_command_reaches_the_index_as_one_append() {
     assert_position_1_is(&mut host, MARKER, "(hx-5c)");
 }
 
+#[test]
+fn removing_an_older_duplicate_frees_its_history_scan_slot() {
+    let mut host = Host::boot_history_with_config("[history]\nlimit = 3\n");
+    for command in [
+        "setopt HIST_IGNORE_ALL_DUPS",
+        "echo seedA",
+        "echo seedB",
+        "echo seedC",
+    ] {
+        host.send_line(command);
+        assert!(host.sync_prompt(Duration::from_secs(10)));
+    }
+    warm_index(&mut host, "before repeating seedB");
+    host.send_line("echo seedB");
+    assert!(host.sync_prompt(Duration::from_secs(10)));
+    assert!(open_menu(&mut host, "after repeating seedB"));
+    let rows = listing_rows(&mut host, "after zsh removed the older seedB");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (row, line) in rows.iter().zip(["echo seedA", "echo seedC", "echo seedB"]) {
+        assert!(history_row(row, None, line), "{row:?} should show {line:?}");
+    }
+
+    host.press(keys::DISMISS);
+    host.press(keys::WORKER_TEARDOWN);
+    assert!(open_menu(&mut host, "fresh snapshot of the same history"));
+    assert_eq!(listing_rows(&mut host, "fresh snapshot"), rows);
+}
+
+#[test]
+fn evicting_only_the_oldest_event_still_allows_incremental_updates() {
+    let mut host = Host::boot_history_with_config("[history]\nlimit = 3\n");
+    for command in [
+        "HISTSIZE=4",
+        "echo one",
+        "echo two",
+        "echo three",
+        "echo four",
+    ] {
+        host.send_line(command);
+        assert!(host.sync_prompt(Duration::from_secs(10)));
+    }
+    warm_index(&mut host, "full history");
+    let snapshots = host.log_count(SNAPSHOT);
+    accept_command(&mut host, "echo five", "first eviction");
+    accept_command(&mut host, "echo six", "second eviction");
+    assert!(open_menu(&mut host, "after two evictions"));
+    assert_eq!(host.log_count(SNAPSHOT), snapshots);
+    assert_position_1_is(&mut host, "echo six", "after two evictions");
+}
+
 /// A deadline no exchange can meet: the synchronous open fails as a worker
 /// session failure, and what it leaves behind is nothing -- no menu, an
 /// untouched buffer, no index, and no request re-issued on its own.
