@@ -36,6 +36,27 @@ unset ZDOTDIR
 
   zmodload zsh/system zsh/datetime || { out "FATAL: required zsh modules"; exit 1 }
 
+  # ---------------- Current word ----------------
+  () {
+    local buf word keep query
+    for buf word keep query in \
+      'ls ~/my\ docs/in' '~/my\ docs/in' '~/my\ docs/' in \
+      'ls a\\ b/in' 'b/in' 'b/' in \
+      'ls a\\\ b\ c/in' 'a\\\ b\ c/in' 'a\\\ b\ c/' in \
+      'ls a\\ ' '' '' '' \
+      'ls a\ ' 'a\ ' '' 'a\ ' \
+      'cmd --out=my\ docs/あ' '--out=my\ docs/あ' '--out=my\ docs/' あ \
+      $'ls a\\\tb/x' $'a\\\tb/x' $'a\\\tb/' x; do
+      _zrush_widen "$buf"
+      if [[ $REPLY_WORD != "$word" || $REPLY_KEEP != "$keep" || $REPLY_QUERY != "$query" ||
+            $REPLY_WIDENED != "${buf[1,$#buf-$#query]}" ]]; then
+        ng "widen: ${(qqqq)buf} -> word=${(qqqq)REPLY_WORD} keep=${(qqqq)REPLY_KEEP} query=${(qqqq)REPLY_QUERY}"
+        return
+      fi
+    done
+    ok "widen: only unescaped whitespace starts a new word"
+  }
+
   # ---------------- Sequence allocation ----------------
   () {
     local -i _zrush_request_seq=0 _zrush_cand_gen_seq=10 _zrush_input_gen_seq=20
