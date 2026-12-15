@@ -233,27 +233,40 @@ fn apply_key(
             ],
             warnings,
         ),
-        ("display", "max-lines") => cfg.max_lines = int_val(val, table, key, 1, 1000, 10, warnings),
-        ("display", "delay-ms") => cfg.delay_ms = int_val(val, table, key, 0, 10000, 30, warnings),
-        ("display", "min-input") => cfg.min_input = int_val(val, table, key, 0, 100, 0, warnings),
+        ("display", "max-lines") => {
+            cfg.max_lines = int_val(val, table, key, 1, 1000, cfg.max_lines, warnings);
+        }
+        ("display", "delay-ms") => {
+            cfg.delay_ms = int_val(val, table, key, 0, 10000, cfg.delay_ms, warnings);
+        }
+        ("display", "min-input") => {
+            cfg.min_input = int_val(val, table, key, 0, 100, cfg.min_input, warnings);
+        }
         ("matching", "mode") => {
             cfg.mode = enum_val(val, table, key, cfg.mode, warnings);
         }
         ("matching", "smart-case") => {
-            cfg.smart_case = bool_val(val, table, key, true, warnings);
+            cfg.smart_case = bool_val(val, table, key, cfg.smart_case, warnings);
         }
         ("insert", "tab") => {
             cfg.tab = enum_val(val, table, key, cfg.tab, warnings);
         }
         ("insert", "trailing-space") => {
-            cfg.trailing_space = bool_val(val, table, key, true, warnings);
+            cfg.trailing_space = bool_val(val, table, key, cfg.trailing_space, warnings);
         }
         ("history", "limit") => {
-            cfg.history_limit =
-                int_val(val, table, key, 1, HISTORY_LIMIT_MAX.into(), 5000, warnings);
+            cfg.history_limit = int_val(
+                val,
+                table,
+                key,
+                1,
+                HISTORY_LIMIT_MAX.into(),
+                cfg.history_limit,
+                warnings,
+            );
         }
         ("syntax", "enabled") => {
-            cfg.syntax_enabled = bool_val(val, table, key, true, warnings);
+            cfg.syntax_enabled = bool_val(val, table, key, cfg.syntax_enabled, warnings);
         }
         ("syntax", "highlight") => {
             let mut fields: Vec<(&str, &mut String)> = SYNTAX_HIGHLIGHT
