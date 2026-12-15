@@ -21,7 +21,8 @@ wire_reset() {  # $1=response/ack fixture fd
   _zrush_namespace_pending=()
   _zrush_namespace_latest_id=0
   _zrush_sync_target=0 _zrush_sync_done=0 _zrush_sync_ok=0
-  _zrush_input_gen=0 _zrush_input_pending=0 _zrush_input_latched=0
+  _zrush_completion_reset
+  _zrush_input_gen=0 _zrush_input_latched=0 _zrush_input_decor=0 _zrush_confirm_guard=0
   _zrush_collect_gen=0
   _zrush_buf= _zrush_pty= _zrush_rfd=-1 _zrush_wfd=-1
 }

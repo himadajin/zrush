@@ -330,37 +330,36 @@ unset ZDOTDIR
   # pressed in that window belongs to the newer query: the stale event may not
   # settle it, while the successor's event may.
   local saved_send_input=$functions[_zrush_send_input]
-  local saved_settle_plan=$functions[_zrush_settle_plan]
-  typeset -gi _zrt_notifications=0 _zrt_settle_calls=0
-  functions[_zrush_send_input]='(( ++_zrt_notifications )); _zrush_input_gen=99 _zrush_input_pending=1; return 0'
-  functions[_zrush_settle_plan]='(( ++_zrt_settle_calls )); _zrush_tab_pending=0; return 0'
+  typeset -gi _zrt_notifications=0
+  functions[_zrush_send_input]='(( ++_zrt_notifications )); _zrush_input_gen=99 _zrush_input_wait=event; return 0'
   _zrush_worker_ready=1 _zrush_worker_stopping=0
   _zrush_enabled=1 _zrush_disabled=0 _zrush_disable_reason=
-  _zrush_input_gen=41 _zrush_input_pending=1 _zrush_input_latched=0
+  _zrush_input_gen=41 _zrush_input_wait=event _zrush_input_latched=0
   _zrush_last_buffer=old _zrush_last_cursor=0
   BUFFER=new LBUFFER=new CURSOR=3
-  _zrush_plan_kind=none _zrush_tab_pending=0 _zrush_selected=0
+  _zrush_plan_kind=none _zrush_completion_actions=() _zrush_selected=0
   ZRUSH_CFG_MIN_INPUT=0
   _zrush_line_pre_redraw
   local -i renotified=$(( _zrt_notifications == 1 && _zrush_input_gen == 99 ))
-  _zrush_tab_pending=1
+  _zrush_completion_actions=( tab '' )
   _zrush_encode_message plan-ready 41 "$stale_plan"
   _zrush_netstring_take "$REPLY"
   _zrush_worker_handle_message "$REPLY"
-  local -i old_stayed_stale=$(( _zrt_settle_calls == 0 && _zrush_tab_pending == 1 ))
+  local -i old_stayed_stale=0
+  [[ $_zrush_plan_kind == none && $_zrush_input_wait == event && $_zrush_completion_actions[1] == tab ]] &&
+    old_stayed_stale=1
   _zrush_encode_message plan-ready 99 "$stale_plan"
   _zrush_netstring_take "$REPLY"
   _zrush_worker_handle_message "$REPLY"
   functions[_zrush_send_input]=$saved_send_input
-  functions[_zrush_settle_plan]=$saved_settle_plan
-  if (( renotified && old_stayed_stale && _zrt_settle_calls == 1 \
-        && _zrush_tab_pending == 0 && _zrush_input_pending == 0 )); then
+  if (( renotified && old_stayed_stale && !$#_zrush_completion_actions )) &&
+     [[ $_zrush_plan_kind == compsys && -z $_zrush_input_wait ]]; then
     ok "worker lifecycle: a buffer change strands the old generation's event; its successor settles the pending Tab"
   else
-    ng "worker lifecycle: renotified=$renotified old-stale=$old_stayed_stale settles=$_zrt_settle_calls tab=$_zrush_tab_pending"
+    ng "worker lifecycle: renotified=$renotified old-stale=$old_stayed_stale kind=$_zrush_plan_kind queued=$#_zrush_completion_actions"
   fi
-  unset _zrt_settle_calls _zrt_notifications
-  _zrush_input_gen=0 _zrush_input_pending=0
+  unset _zrt_notifications
+  _zrush_input_gen=0 _zrush_input_wait=
 
   # A second mismatch while automatic re-source is already in progress hits
   # the one-attempt guard and disables only the stale loaded generation.
@@ -497,7 +496,7 @@ unset ZDOTDIR
       else
         hit_wire=0
       fi
-      (( _zrush_input_latched == 1 && _zrush_input_pending == 1 )) || hit_wire=0
+      [[ $_zrush_input_latched == 1 && $_zrush_input_wait == event ]] || hit_wire=0
       (( _zrush_cc_cand_gen == 7 && $#_zrush_cc_staged == 0 )) || hit_wire=0
       # A miss names the reserved 0 instead, and the notification is not latch-backed.
       _zrush_cc_invalidate
@@ -814,11 +813,11 @@ unset ZDOTDIR
         BUFFER=ls region_highlight=() _zrush_rh=() _zrush_rh_sel= _zrush_rh_syn=()
         _zrush_syn_hl=() _zrush_syn_gen=0 _zrush_hl_memo=
         ZRUSH_CFG_SYNTAX_HL_COMMAND=fg=green
-        _zrush_input_gen=7 _zrush_input_pending=1
+        _zrush_input_gen=7 _zrush_input_wait=event
         _zrush_encode_message syntax-highlight 7 $'1\0command 0 2\0'
         event_deliver "$REPLY"; (( $? == 0 )) || syn_event_wire=0
         [[ "${(j:|:)_zrush_rh_syn}" == '0 2 fg=green' && -z $_zrt_event_failure ]] || syn_event_wire=0
-        (( _zrush_syn_gen == 7 && _zrush_input_pending == 1 )) || syn_event_wire=0
+        [[ $_zrush_syn_gen == 7 && $_zrush_input_wait == event ]] || syn_event_wire=0
         # Another generation's event is dropped before its body is parsed: bytes that
         # are fatal for the current generation change nothing here.
         _zrush_input_gen=8
@@ -840,7 +839,7 @@ unset ZDOTDIR
         if (( syn_event_wire )); then
           ok "buffer highlight events: applied without answering the input, stale dropped unparsed, malformed fatal"
         else
-          ng "buffer highlight events: syn=${(qqqq)${(j:|:)_zrush_rh_syn}} gen=$_zrush_syn_gen pending=$_zrush_input_pending failure=${_zrt_event_failure:-<none>}"
+          ng "buffer highlight events: syn=${(qqqq)${(j:|:)_zrush_rh_syn}} gen=$_zrush_syn_gen wait=$_zrush_input_wait failure=${_zrt_event_failure:-<none>}"
         fi
         BUFFER= region_highlight=() _zrush_rh_syn=() _zrush_syn_hl=() _zrush_syn_gen=0
         ZRUSH_CFG_SYNTAX_HL_COMMAND=
@@ -875,7 +874,7 @@ unset ZDOTDIR
         queue_wire=0
       fi
       _zrush_input_invalidate
-      (( $#_zrush_worker_txq == 1 && _zrush_input_gen == 0 && _zrush_input_pending == 0 )) || queue_wire=0
+      (( $#_zrush_worker_txq == 1 && _zrush_input_gen == 0 && !$#_zrush_input_wait )) || queue_wire=0
       [[ $_zrush_worker_txq[1] == $request_frame ]] || queue_wire=0
       if (( queue_wire )); then
         ok "outbound queue: a newer notification replaces unhanded ones, invalidation removes them, requests stay"
@@ -898,7 +897,7 @@ unset ZDOTDIR
         ZRUSH_CFG_MIN_INPUT=0
         _zrush_plan_kind=compsys _zrush_plan_nlines=2 _zrush_plan_npos=1 _zrush_listing=1
         _zrush_last_buffer=old _zrush_last_cursor=0
-        _zrush_input_gen=41 _zrush_input_pending=1
+        _zrush_input_gen=41 _zrush_input_wait=event
         _zrush_reuse_query='git ' _zrush_reuse_cwd=$PWD _zrush_reuse_gen=7
         _zrush_worker_txq=( "$queued_input" )   # the old generation's unhanded frame
         case $why in
@@ -907,16 +906,22 @@ unset ZDOTDIR
           pressure)  BUFFER=ab LBUFFER=ab CURSOR=2; typeset -g PENDING=1 ;;
         esac
         _zrush_line_pre_redraw
-        [[ $why == pressure ]] && PENDING=0
         (( $#_zrush_worker_txq == 0 )) || suppress_wire=0
-        (( _zrush_input_gen == 0 && _zrush_input_pending == 0 )) || suppress_wire=0
+        (( _zrush_input_gen == 0 )) || suppress_wire=0
         (( _zrush_reuse_gen == 0 )) || suppress_wire=0
         if [[ $why == pressure ]]; then
           (( _zrush_plan_nlines == 2 && _zrush_listing == 1 )) || suppress_wire=0
-          [[ $_zrush_plan_kind == compsys ]] || suppress_wire=0
+          [[ $_zrush_plan_kind == compsys && $_zrush_input_wait == deferred ]] || suppress_wire=0
+          _zrush_action_tab
+          PENDING=0
+          [[ $_zrush_input_wait == event && $_zrush_completion_actions[1] == tab ]] &&
+            (( !_zrush_selected && $#_zrush_worker_txq == 2 )) &&
+            wire_fields "$_zrush_worker_txq[1]" && [[ $reply[1] == input && $reply[6] == ab ]] &&
+            wire_fields "$_zrush_worker_txq[2]" && [[ $reply[1] == flush && $reply[2] == $_zrush_input_gen ]] ||
+            suppress_wire=0
         else
           (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && !_zrush_listing )) || suppress_wire=0
-          [[ $_zrush_plan_kind == none ]] || suppress_wire=0
+          [[ $_zrush_plan_kind == none && -z $_zrush_input_wait ]] || suppress_wire=0
         fi
       done
       # The same change with none of the three in the way does make one.
@@ -926,7 +931,7 @@ unset ZDOTDIR
       _zrush_last_buffer=old _zrush_last_cursor=0
       BUFFER=ab LBUFFER=ab CURSOR=2
       _zrush_line_pre_redraw
-      (( $#_zrush_worker_txq == 1 && _zrush_input_gen > 0 && _zrush_input_pending == 1 )) ||
+      (( $#_zrush_worker_txq == 1 && _zrush_input_gen > 0 )) && [[ $_zrush_input_wait == event ]] ||
         suppress_wire=0
       if wire_fields "${_zrush_worker_txq[1]:-}"; then
         hf=( "${(@)reply}" )
@@ -935,9 +940,9 @@ unset ZDOTDIR
         suppress_wire=0
       fi
       if (( suppress_wire )); then
-        ok "suppression: blank, min-input and input pressure discard stale live candidates and send nothing"
+        ok "suppression: only input pressure allows Tab to send the deferred input and flush"
       else
-        ng "suppression: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen reuse=$_zrush_reuse_gen pending=$_zrush_input_pending L=$_zrush_plan_nlines kind=$_zrush_plan_kind"
+        ng "suppression: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen reuse=$_zrush_reuse_gen wait=$_zrush_input_wait L=$_zrush_plan_nlines kind=$_zrush_plan_kind"
       fi
       ZRUSH_CFG_MIN_INPUT=0
 
@@ -957,7 +962,7 @@ unset ZDOTDIR
       _zrush_line_pre_redraw
       ZRUSH_CFG_MIN_INPUT=0 ZRUSH_CFG_SYNTAX_ENABLED=
       (( $#_zrush_worker_txq == 1 && _zrush_input_gen > 0 )) || decor_wire=0
-      (( _zrush_input_decor == 1 && _zrush_input_pending == 0 && _zrush_input_latched == 0 )) ||
+      (( _zrush_input_decor == 1 && !$#_zrush_input_wait && _zrush_input_latched == 0 )) ||
         decor_wire=0
       (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && !_zrush_listing )) || decor_wire=0
       [[ $_zrush_plan_kind == none ]] || decor_wire=0
@@ -972,7 +977,7 @@ unset ZDOTDIR
       if (( decor_wire )); then
         ok "min-input with decoration on: a decoration-only notification carrying the buffer"
       else
-        ng "min-input with decoration on: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen decor=$_zrush_input_decor pending=$_zrush_input_pending latch=$_zrush_cc_cand_gen kind=$_zrush_plan_kind"
+        ng "min-input with decoration on: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen decor=$_zrush_input_decor wait=$_zrush_input_wait latch=$_zrush_cc_cand_gen kind=$_zrush_plan_kind"
       fi
       _zrush_cc_fp= _zrush_cc_time=0 _zrush_cc_cand_gen=0
 
@@ -984,7 +989,7 @@ unset ZDOTDIR
         ZRUSH_CFG_SYNTAX_ENABLED=true
         BUFFER='ls dir/file' LBUFFER=$BUFFER CURSOR=$#BUFFER
         _zrush_syn_settle
-        if (( $#_zrush_worker_txq == 1 && _zrush_input_decor && !_zrush_input_pending )) &&
+        if (( $#_zrush_worker_txq == 1 && _zrush_input_decor && !$#_zrush_input_wait )) &&
             wire_fields "$_zrush_worker_txq[1]" &&
             [[ $reply[1] == input && $reply[3] == 0 && $reply[6] == file && $reply[12] == "$BUFFER" ]]; then
           ok "line finish: a deferred input uses the current query and buffer for decoration"

@@ -1,22 +1,28 @@
-//! Completion scrolling over a real worker, with controllable delivery of its replies.
+//! Completion actions over a real worker, with controllable delivery of its replies.
 
 use crate::host::{Host, PlanShape, keys};
 use std::time::Duration;
 
 const RC: &str = r#"
 _zrush_test_complete() {
+  if (( CURRENT == 3 )); then
+    compadd -- beta bravo
+    return
+  fi
   compadd -J first -X First -- item{001..035}
   compadd -J second -X Second -- item{036..070}
   compadd -J third -X Third -- item{071..100}
 }
 compdef _zrush_test_complete zrtest
+zrtest() { _zlog 'test: command executed' }
 functions[_zrush_test_handle]=$functions[_zrush_worker_handle_message]
 typeset -gi _zrush_test_hold=0
 typeset -ga _zrush_test_held=()
 _zrush_worker_handle_message() {
   local -a reply
   _zrush_decode_fields "$1" || return 1
-  if (( _zrush_test_hold )) && [[ $reply[1] == ok && ${_zrush_worker_pending[$reply[2]]:-} == completion\ * ]]; then
+  if [[ $_zrush_test_hold == 1 && $reply[1] == ok && ${_zrush_worker_pending[$reply[2]]:-} == completion\ * ]] ||
+     [[ $_zrush_test_hold == 2 && $reply[1] == plan-ready ]]; then
     _zrush_test_held+=( "$1" )
     _zlog 'test: completion held'
     return 0
@@ -24,6 +30,7 @@ _zrush_worker_handle_message() {
   _zrush_test_handle "$@"
 }
 _zrush_test_hold_widget() { _zrush_test_hold=1 }
+_zrush_test_hold_plan() { _zrush_test_hold=2 }
 _zrush_test_release_widget() {
   _zrush_test_hold=0
   local frame
@@ -47,11 +54,14 @@ _zrush_test_fail_widget() {
 zle -N _zrush_test_fail_widget
 bindkey '^Xy' _zrush_test_fail_widget
 zle -N _zrush_test_hold_widget
+zle -N _zrush_test_hold_plan
 zle -N _zrush_test_release_widget
 bindkey '^Xo' _zrush_test_hold_widget
+bindkey '^Xn' _zrush_test_hold_plan
 bindkey '^Xr' _zrush_test_release_widget
 "#;
 const HOLD: &str = "\x18o";
+const HOLD_PLAN: &str = "\x18n";
 const RELEASE: &str = "\x18r";
 const QUERY: &str = "zrtest item";
 
@@ -64,6 +74,79 @@ fn open(rows: usize, columns: u16) -> Host {
 
 fn wait_scroll(host: &mut Host, baseline: usize) {
     assert!(host.wait_log("completion: scrolled", baseline, Duration::from_secs(8)));
+}
+
+fn hold_next_plan(host: &mut Host, edit: &str) {
+    let held = host.log_count("test: completion held");
+    host.send_keys(HOLD_PLAN);
+    host.send_keys(edit);
+    assert!(host.wait_log("test: completion held", held, Duration::from_secs(10)));
+}
+
+#[test]
+fn selection_during_refresh_confirms_only_the_new_candidate() {
+    for enter_before_plan in [true, false] {
+        let mut host = open(4, 24);
+        hold_next_plan(&mut host, " b");
+        assert!(
+            host.postdisplay("old list stays visible")
+                .contains("item001")
+        );
+        host.send_keys(keys::DOWN);
+        if enter_before_plan {
+            host.send_keys(keys::ENTER);
+            host.assert_buffer("zrtest item b", "confirmation waits for the new candidate");
+            host.send_keys(RELEASE);
+        } else {
+            host.send_keys(RELEASE);
+            host.send_keys(keys::ENTER);
+        }
+        host.assert_buffer("zrtest item beta ", "one Enter inserts the new selection");
+        assert_eq!(host.log_count("test: command executed"), 0);
+    }
+}
+
+#[test]
+fn an_empty_refresh_consumes_one_confirmation_without_running_the_line() {
+    for enter_before_plan in [true, false] {
+        let mut host = open(4, 24);
+        hold_next_plan(&mut host, " zzzzz");
+        host.send_keys(keys::DOWN);
+        if enter_before_plan {
+            host.send_keys(keys::ENTER);
+        }
+        host.send_keys(RELEASE);
+        assert!(host.postdisplay("no matches").is_empty());
+        if !enter_before_plan {
+            host.send_keys(keys::ENTER);
+        }
+        host.assert_buffer("zrtest item zzzzz", "no insertion or execution");
+        assert_eq!(host.log_count("test: command executed"), 0);
+        host.assert_log_grows("test: command executed", &[keys::ENTER], "second Enter");
+    }
+}
+
+#[test]
+fn editing_during_refresh_cancels_queued_selection_and_confirmation() {
+    let mut host = open(4, 24);
+    hold_next_plan(&mut host, " b");
+    host.send_keys(&[keys::DOWN, keys::ENTER, "e"].concat());
+    host.assert_buffer("zrtest item be", "edit while the plan is held");
+    host.send_keys(RELEASE);
+    host.assert_buffer("zrtest item be", "the older plan cannot insert");
+    assert_eq!(host.log_count("test: command executed"), 0);
+}
+
+#[test]
+fn tab_after_store_waits_for_the_first_plan() {
+    let mut host = Host::boot_completion(RC, 4);
+    hold_next_plan(&mut host, QUERY);
+    let flushes = host.log_count("worker: queued flush");
+    host.send_keys(keys::TAB);
+    host.assert_buffer(QUERY, "no fallback while the plan is in flight");
+    host.send_keys(RELEASE);
+    assert!(host.listing_kind("pending Tab").contains("sel=1 "));
+    assert_eq!(host.log_count("worker: queued flush"), flushes);
 }
 
 #[test]

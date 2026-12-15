@@ -63,7 +63,11 @@ bindkey '^Xz' _zrt-dump-cursor
 # behind neither an unanswered input nor a live collection. Neither is
 # observable through the plan state (_zrush_plan_npos/_zrush_listing) that the
 # other send-break scenarios read.
-_zrt_dump_fds() { _zlog "TESTFDS=gen=$_zrush_input_gen pending=$_zrush_input_pending collect=$_zrush_collect_gen rfd=$_zrush_rfd wfd=$_zrush_wfd pty=${_zrush_pty:-<none>}" }
+_zrt_dump_fds() {
+  local -i pending=0
+  [[ $_zrush_input_wait == event ]] && pending=1
+  _zlog "TESTFDS=gen=$_zrush_input_gen pending=$pending collect=$_zrush_collect_gen rfd=$_zrush_rfd wfd=$_zrush_wfd pty=${_zrush_pty:-<none>}"
+}
 zle -N _zrt-dump-fds _zrt_dump_fds
 bindkey '^Xt' _zrt-dump-fds
 
