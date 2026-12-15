@@ -425,20 +425,26 @@ fn prefix_edit_within_one(q: &[u8], cand: &[u8]) -> Option<EditMatch> {
     best
 }
 
-/// Byte-wise longest common prefix over the matched candidates'
-/// match-texts (for the stdout common-prefix field).
-pub fn common_prefix<'a>(mut texts: impl Iterator<Item = &'a [u8]>) -> &'a [u8] {
-    let Some(mut acc) = texts.next() else {
+/// See cli-protocol.md "common-prefix Semantics".
+pub fn common_prefix<'a>(texts: &[&'a [u8]]) -> &'a [u8] {
+    let Some((&first, rest)) = texts.split_first() else {
         return b"";
     };
-    for t in texts {
-        let l = acc.iter().zip(t).take_while(|(a, b)| a == b).count();
-        acc = &acc[..l];
-        if acc.is_empty() {
-            break;
+    let mut prefix = first;
+    for &text in rest {
+        let len = prefix.iter().zip(text).take_while(|(a, b)| a == b).count();
+        if len == 0 {
+            return b"";
         }
+        prefix = &prefix[..len];
     }
-    acc
+    if let Err(error) = str::from_utf8(prefix)
+        && error.error_len().is_none()
+        && texts.iter().all(|text| str::from_utf8(text).is_ok())
+    {
+        return &prefix[..error.valid_up_to()];
+    }
+    prefix
 }
 
 #[cfg(test)]
@@ -759,15 +765,31 @@ mod tests {
 
     #[test]
     fn common_prefix_cases() {
-        assert_eq!(common_prefix(std::iter::empty()), b"");
-        let one: [&[u8]; 1] = [b"docs/"];
-        assert_eq!(common_prefix(one.iter().copied()), b"docs/");
-        let shared: [&[u8]; 3] = [b"git", b"gitk", b"git-lfs"];
-        assert_eq!(common_prefix(shared.iter().copied()), b"git");
-        let disjoint: [&[u8]; 2] = [b"abc", b"xyz"];
-        assert_eq!(common_prefix(disjoint.iter().copied()), b"");
-        let same: [&[u8]; 2] = [b"same", b"same"];
-        assert_eq!(common_prefix(same.iter().copied()), b"same");
+        assert_eq!(common_prefix(&[]), b"");
+        assert_eq!(common_prefix(&[b"docs/"]), b"docs/");
+        assert_eq!(common_prefix(&[b"git", b"gitk", b"git-lfs"]), b"git");
+        assert_eq!(common_prefix(&[b"abc", b"xyz"]), b"");
+        assert_eq!(common_prefix(&[b"same", b"same"]), b"same");
+    }
+
+    #[test]
+    fn common_prefix_preserves_complete_utf8_characters() {
+        for (left, right, expected) in [
+            ("é", "ê", ""),
+            ("aあ", "aい", "a"),
+            ("あい😀", "あい😁", "あい"),
+            ("日本", "日本語", "日本"),
+        ] {
+            let texts = [left.as_bytes(), right.as_bytes()];
+            assert_eq!(common_prefix(&texts), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn common_prefix_preserves_raw_filename_bytes() {
+        assert_eq!(common_prefix(&[b"a\xffb", b"a\xffc"]), b"a\xff");
+        let mixed = ["aあ".as_bytes(), "aい".as_bytes(), b"a\xe3\x81"];
+        assert_eq!(common_prefix(&mixed), b"a\xe3\x81");
     }
 
     #[test]

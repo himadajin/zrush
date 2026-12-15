@@ -54,6 +54,16 @@ fn pending_tab_flushes_the_quiet_period_and_starts_selection_on_arrival() {
     );
 }
 
+#[test]
+fn common_prefix_tab_confirms_the_top_candidate_when_only_partial_bytes_match() {
+    let mut host = Host::boot_with_config("[insert]\ntab = \"common-prefix\"\n");
+    host.send_line("_zrush_test_jp() { compadd -- aあ aい }; compdef _zrush_test_jp zrjp");
+    host.sync_prompt(Duration::from_secs(5));
+    host.send_keys_wait_plan(PlanShape::Nonempty, "zrjp a");
+    host.send_keys(keys::TAB);
+    host.assert_buffer("zrjp aあ ", "the common prefix stops at a");
+}
+
 /// See behavior.md "Candidate Collection". A compdef fixture pins the
 /// candidate set because the real `ls -` option list differs per platform.
 #[test]

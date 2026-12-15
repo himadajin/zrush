@@ -1056,8 +1056,11 @@ zsh は一覧を消す。
 
 #### common-prefix Semantics
 
-- **prefix 階層のマッチ**(match-text がクエリで始まる候補)の match-text の
-  バイト単位最長共通接頭辞。空クエリでは全マッチが prefix 階層。
+- **prefix 階層のマッチ**(match-text がクエリで始まる候補)の match-text の最長共通接頭辞。
+  全件が有効な UTF-8 なら、共通するバイト列を最後の完全な Unicode スカラー値の末尾までとする。
+  たとえば `aあ` と `aい` の共通部分は `a` である。
+  有効な UTF-8 でない match-text を含む場合は、共通するバイト列をそのまま返す。
+  空クエリでは全マッチが prefix 階層。
   マッチ 0 件・prefix 階層 0 件・共通部分なしのときは空フィールド。
   substring 以下の階層はクエリの接頭辞拡張になり得ないため計算に含めない。
 - `tab = "common-prefix"` の挙動(config-schema.md)のために返す。zsh 側の規範:
