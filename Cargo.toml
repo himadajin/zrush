@@ -15,8 +15,8 @@ clap = { version = "4.6", features = ["derive"] }
 # - catches subsequence/prefix cases (dcs->docs, inte->internal)
 # - does NOT catch transpositions/substitutions/insertions (gti->git);
 #   those are covered by our own bounded edit-distance logic in matching.rs.
-# Deps: memchr + unicode-segmentation only. No spawn-time impact measured.
-nucleo-matcher = "0.3"
+# Leave unicode-segmentation off for cli-protocol.md "Offset Rules".
+nucleo-matcher = { version = "0.3", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 # Config parsing. default-features off drops the Display/serialization half;
 # "parse" + "serde" is the minimal feature set that provides toml::Table.
 # No proc macros (we walk Value manually for per-key fallback + warnings).
