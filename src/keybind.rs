@@ -6,6 +6,8 @@
 //! - `key:<symbolic name>`    — terminal-dependent keys (up, shift-tab, ...);
 //!   zsh resolves them via $terminfo. Rust only validates the notation.
 
+use std::collections::BTreeMap;
+
 /// Number of bindable actions.
 pub const N: usize = 6;
 
@@ -33,11 +35,14 @@ pub const DEFAULT_NOTATIONS: [&[&str]; N] = [
 
 /// Normalized spec lists for the default keybinds.
 pub fn default_specs() -> [Vec<String>; N] {
-    DEFAULT_NOTATIONS.map(|ns| {
-        ns.iter()
-            .map(|n| normalize(n).expect("default notations are valid"))
-            .collect()
-    })
+    std::array::from_fn(default_list)
+}
+
+fn default_list(i: usize) -> Vec<String> {
+    DEFAULT_NOTATIONS[i]
+        .iter()
+        .map(|n| normalize(n).expect("default notations are valid"))
+        .collect()
 }
 
 /// Human-readable default list for warning messages
@@ -112,15 +117,7 @@ fn is_plain_char(b: u8) -> bool {
 
 /// Resolve every action's keybind list from user notations.
 ///
-/// Element-wise validation follows config-schema.md "[keybind]".
-///
-/// Cross-action rule: the same key on multiple actions (compared AFTER
-/// normalization, so enter = ctrl-m = ^M collide) reverts every
-/// involved action wholly to its default list (+ one warning per
-/// group). Repeats until no collision remains (a reset default can
-/// collide with another user-set key); terminates because default
-/// lists are pairwise disjoint and every round moves at least one
-/// action onto its default.
+/// See config-schema.md "[keybind]" and "Key Notation".
 pub fn resolve(user: &[Option<Vec<String>>; N], warnings: &mut Vec<String>) -> [Vec<String>; N] {
     let mut specs = default_specs();
     for (i, notations) in user.iter().enumerate() {
@@ -165,38 +162,44 @@ pub fn resolve(user: &[Option<Vec<String>>; N], warnings: &mut Vec<String>) -> [
         }
         specs[i] = list; // may be legitimately empty (explicit [])
     }
-    while let Some(dup) = first_cross_duplicate(&specs) {
-        let group: Vec<usize> = (0..N).filter(|&i| specs[i].contains(&dup)).collect();
+    loop {
+        let reset = conflicting_actions(&specs, warnings);
+        if !reset.contains(&true) {
+            return specs;
+        }
+        for (i, conflict) in reset.into_iter().enumerate() {
+            if conflict {
+                specs[i] = default_list(i);
+            }
+        }
+    }
+}
+
+fn conflicting_actions(specs: &[Vec<String>; N], warnings: &mut Vec<String>) -> [bool; N] {
+    let mut owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, list) in specs.iter().enumerate() {
+        for spec in list {
+            owners.entry(spec).or_default().push(i);
+        }
+    }
+    let mut reset = [false; N];
+    for (key, group) in owners {
+        if group.len() < 2 {
+            continue;
+        }
         let names: Vec<&str> = group.iter().map(|&i| ACTIONS[i]).collect();
         let defaults: Vec<String> = group.iter().map(|&i| default_desc(i)).collect();
         warnings.push(format!(
             "config: [keybind] {}: same key after normalization ({}); using defaults {}",
             names.join(", "),
-            dup,
+            key,
             defaults.join(", ")
         ));
-        for &i in &group {
-            specs[i] = DEFAULT_NOTATIONS[i]
-                .iter()
-                .map(|n| normalize(n).expect("default notations are valid"))
-                .collect();
+        for i in group {
+            reset[i] = true;
         }
     }
-    specs
-}
-
-/// A spec assigned to two or more different actions, if any.
-fn first_cross_duplicate(specs: &[Vec<String>; N]) -> Option<String> {
-    for i in 0..N {
-        for spec in &specs[i] {
-            for other in specs.iter().skip(i + 1) {
-                if other.contains(spec) {
-                    return Some(spec.clone());
-                }
-            }
-        }
-    }
-    None
+    reset
 }
 
 #[cfg(test)]
@@ -453,6 +456,30 @@ mod tests {
             "{}",
             w[0]
         );
+    }
+
+    #[test]
+    fn overlapping_conflicts_reset_all_participants_in_either_key_order() {
+        let mut expected = default_specs();
+        expected[idx("dismiss")] = vec!["seq:x".into()];
+        for keys in [["a", "b"], ["b", "a"]] {
+            let mut warnings = Vec::new();
+            let specs = resolve(
+                &user(&[
+                    ("select-next", &keys),
+                    ("select-prev", &["a"]),
+                    ("confirm", &["b"]),
+                    ("dismiss", &["x"]),
+                ]),
+                &mut warnings,
+            );
+            assert_eq!(specs, expected, "{keys:?}");
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[0].contains("select-next, select-prev") && warnings[0].contains("seq:a")
+            );
+            assert!(warnings[1].contains("select-next, confirm") && warnings[1].contains("seq:b"));
+        }
     }
 
     #[test]
