@@ -122,7 +122,7 @@
 | `single-quote` | 文字列 | `"fg=yellow"` | `'...'` の範囲 |
 | `double-quote` | 文字列 | `"fg=yellow"` | `"..."` の範囲 |
 | `dollar-quote` | 文字列 | `"fg=cyan"` | `$'...'` の範囲 |
-| `escape` | 文字列 | `"fg=cyan"` | `\` とその直後の 1 バイト |
+| `escape` | 文字列 | `"fg=cyan"` | `\` とその直後の 1 文字。通常の `'...'` 内は対象外 |
 | `substitution` | 文字列 | `""` | `$(...)` / `${...}` の範囲 |
 | `path` | 文字列 | `"underline"` | 実在する literal path の語 |
 
