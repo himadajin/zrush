@@ -394,7 +394,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       BUFFER=gi LBUFFER=gi RBUFFER= CURSOR=2
       builtin cd -q /tmp 2>/dev/null
       [[ $PWD == /tmp ]] || notify_wire=0
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       _zrush_send_flush 2>/dev/null
       ZRUSH_CFG_SYNTAX_ENABLED=
       builtin cd -q $saved_pwd
@@ -434,7 +434,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       BUFFER=gi LBUFFER=gi RBUFFER= CURSOR=2
       builtin cd -q /tmp 2>/dev/null
       [[ $PWD == /tmp ]] || syn_off_wire=0
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       builtin cd -q $saved_pwd
       ZRUSH_CFG_SYNTAX_ENABLED=
       local -a golden_input=()
