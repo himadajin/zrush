@@ -7,32 +7,32 @@ source <($ZRUSH_REAL_BIN init zsh)
 
 # Test-only dump widgets that write internal state to ZRUSH_LOG so drivers can
 # assert on it precisely. Not production code.
-_zrt_dump_buffer() { _zlog "TESTBUF=${(qqqq)BUFFER}" }
+_zrt_dump_buffer() { _zrush_log "TESTBUF=${(qqqq)BUFFER}" }
 zle -N _zrt-dump-buffer _zrt_dump_buffer
 bindkey '^Xb' _zrt-dump-buffer
 
 # ^Xp: POSTDISPLAY, quoted (cli-protocol.md "Plan Application (zsh-Side Normative)": leading \n + listing text).
-_zrt_dump_postdisplay() { _zlog "TESTPOST=${(qqqq)POSTDISPLAY}" }
+_zrt_dump_postdisplay() { _zrush_log "TESTPOST=${(qqqq)POSTDISPLAY}" }
 zle -N _zrt-dump-postdisplay _zrt_dump_postdisplay
 bindkey '^Xp' _zrt-dump-postdisplay
 
 # ^Xh: this plugin's region_highlight entries only (_zrush_rh ledger), space-joined
 # so a single ZRUSH_LOG line carries every entry (role spec + memo=zrush suffix).
-_zrt_dump_rh() { _zlog "TESTRH=${(pj: | :)_zrush_rh}" }
+_zrt_dump_rh() { _zrush_log "TESTRH=${(pj: | :)_zrush_rh}" }
 zle -N _zrt-dump-rh _zrt_dump_rh
 bindkey '^Xh' _zrt-dump-rh
 
 # ^Xa: the *whole* region_highlight array, joined the same way. Coexistence
 # tests read this against ^Xh's ledger: what only ^Xa carries is what a third
 # party put in the shared array.
-_zrt_dump_all_rh() { _zlog "TESTALLRH=${(pj: | :)region_highlight}" }
+_zrt_dump_all_rh() { _zrush_log "TESTALLRH=${(pj: | :)region_highlight}" }
 zle -N _zrt-dump-all-rh _zrt_dump_all_rh
 bindkey '^Xa' _zrt-dump-all-rh
 
 # ^Xw: persistent-worker lifecycle state. This exposes only stable invariants
 # the tests need (lazy start, reuse, monotonic ids, and clean teardown).
 _zrt_dump_worker() {
-  _zlog "TESTWORKER=ready=$_zrush_worker_ready seq=$_zrush_request_seq candgen=$_zrush_cand_gen_seq latch=$_zrush_cc_cand_gen staged=$#_zrush_cc_staged failures=$_zrush_worker_failures disabled=$_zrush_disabled reason=$_zrush_disable_reason stale=$_zrush_stale_disabled warned=$_zrush_worker_warned buildwarned=$_zrush_build_warned following=$_zrush_build_following verifying=$_zrush_build_verifying stopping=$_zrush_worker_stopping tainted=$_zrush_worker_runtime_tainted rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd control=$_zrush_worker_control_wfd ack=$_zrush_worker_ack_fd pending=$#_zrush_worker_pending runtime=${_zrush_worker_runtime_dir:-<none>}"
+  _zrush_log "TESTWORKER=ready=$_zrush_worker_ready seq=$_zrush_request_seq candgen=$_zrush_cand_gen_seq latch=$_zrush_cc_cand_gen staged=$#_zrush_cc_staged failures=$_zrush_worker_failures disabled=$_zrush_disabled reason=$_zrush_disable_reason stale=$_zrush_stale_disabled warned=$_zrush_worker_warned buildwarned=$_zrush_build_warned following=$_zrush_build_following verifying=$_zrush_build_verifying stopping=$_zrush_worker_stopping tainted=$_zrush_worker_runtime_tainted rfd=$_zrush_worker_rfd wfd=$_zrush_worker_wfd control=$_zrush_worker_control_wfd ack=$_zrush_worker_ack_fd pending=$#_zrush_worker_pending runtime=${_zrush_worker_runtime_dir:-<none>}"
 }
 zle -N _zrt-dump-worker _zrt_dump_worker
 bindkey '^Xw' _zrt-dump-worker
@@ -48,7 +48,7 @@ _zrt_dump_cache() {
   _zrush_cc_fingerprint
   [[ -n $_zrush_cc_fp && $REPLY == "$_zrush_cc_fp" ]] && match=1
   (( _zrush_cc_time )) && age=$(( EPOCHSECONDS - _zrush_cc_time ))
-  _zlog "TESTCACHE=fpmatch=$match age=$age"
+  _zrush_log "TESTCACHE=fpmatch=$match age=$age"
 }
 zle -N _zrt-dump-cache _zrt_dump_cache
 bindkey '^Xc' _zrt-dump-cache
@@ -86,7 +86,7 @@ _zrt_probe_stdio() {
       signature+="$fd:closed;"
     fi
   done
-  _zlog "TESTSTDIO=seq=$(( ++_zrt_stdio_seq )) fds=$signature"
+  _zrush_log "TESTSTDIO=seq=$(( ++_zrt_stdio_seq )) fds=$signature"
   print -r -- ZRUSH-STDOUT-SENTINEL
   print -ru2 -- ZRUSH-STDERR-SENTINEL
   zle -R
@@ -106,7 +106,7 @@ _zrt_close_aux_fds() {
   _zrush_worker_release_writer
   _zrush_worker_disarm_drain
   [[ -e /dev/fd/$ack_fd || -e /dev/fd/$drain_fd ]] && closed=0
-  _zlog "TESTAUX=closed=$closed ack=$_zrush_worker_ack_fd drain=$_zrush_worker_drain_fd"
+  _zrush_log "TESTAUX=closed=$closed ack=$_zrush_worker_ack_fd drain=$_zrush_worker_drain_fd"
 }
 zle -N _zrt-close-aux-fds _zrt_close_aux_fds
 bindkey '^Xj' _zrt-close-aux-fds
@@ -132,16 +132,16 @@ _zrt_generated_callback_probe() {
     local handler=$_zrt_generated_handler generation=$_zrt_generated_generation
     functions[_zrush_worker_read]=$functions[_zrt_generated_read_saved]
     unfunction _zrt_generated_read_saved
-    _zlog "TESTGENERATED=dispatched kind=drain generation=$generation current=${_zrush_worker_callback_generation[drain]:-0} drain=$_zrush_worker_drain_fd handler_live=${+functions[$handler]} widget_live=${+widgets[$handler]}"
+    _zrush_log "TESTGENERATED=dispatched kind=drain generation=$generation current=${_zrush_worker_callback_generation[drain]:-0} drain=$_zrush_worker_drain_fd handler_live=${+functions[$handler]} widget_live=${+widgets[$handler]}"
     return 0
   }
   if _zrush_worker_arm_drain; then
     _zrt_generated_handler=$_zrush_worker_callback_handler[drain]
     _zrt_generated_generation=$_zrush_worker_callback_generation[drain]
-    _zlog "TESTGENERATED=armed kind=drain generation=$_zrt_generated_generation fd=$_zrush_worker_drain_fd handler=$_zrt_generated_handler"
+    _zrush_log "TESTGENERATED=armed kind=drain generation=$_zrt_generated_generation fd=$_zrush_worker_drain_fd handler=$_zrt_generated_handler"
   else
     _zrt_generated_callback_cleanup
-    _zlog "TESTGENERATED=arm-failed kind=drain"
+    _zrush_log "TESTGENERATED=arm-failed kind=drain"
   fi
 }
 zle -N _zrt-generated-callback-probe _zrt_generated_callback_probe

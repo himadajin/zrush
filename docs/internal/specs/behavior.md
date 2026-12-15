@@ -843,6 +843,9 @@ Enter で確定した行はスクロールバックへそのまま焼き付く�
 
 ## Plugin Coexistence
 
+- zrush が親シェルに定義する関数・widget・グローバル変数には `zrush` または `ZRUSH` の接頭辞を付ける
+  (先頭の `_` は任意)。戻り値用の `REPLY` と `REPLY_*` は例外とする。
+  読み込み・キー割り当て・worker 応答の処理で、他の関数や変数を上書きしない。
 - キーのフォールバックは前任者チェーン(builtin 直呼びはしない)。
   config リロードでの再適用時に自分自身を前任者として捕まえない。
 - config リロードまたは re-source で不要になった dispatch layer は、キーと widget の両方を

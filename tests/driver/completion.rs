@@ -14,17 +14,17 @@ _zrush_test_complete() {
   compadd -J third -X Third -- item{071..100}
 }
 compdef _zrush_test_complete zrtest
-zrtest() { _zlog 'test: command executed' }
+zrtest() { _zrush_log 'test: command executed' }
 functions[_zrush_test_handle]=$functions[_zrush_worker_handle_message]
 typeset -gi _zrush_test_hold=0
 typeset -ga _zrush_test_held=()
 _zrush_worker_handle_message() {
-  local -a reply
+  local -a REPLY_FIELDS
   _zrush_decode_fields "$1" || return 1
-  if [[ $_zrush_test_hold == 1 && $reply[1] == ok && ${_zrush_worker_pending[$reply[2]]:-} == completion\ * ]] ||
-     [[ $_zrush_test_hold == 2 && $reply[1] == plan-ready ]]; then
+  if [[ $_zrush_test_hold == 1 && $REPLY_FIELDS[1] == ok && ${_zrush_worker_pending[$REPLY_FIELDS[2]]:-} == completion\ * ]] ||
+     [[ $_zrush_test_hold == 2 && $REPLY_FIELDS[1] == plan-ready ]]; then
     _zrush_test_held+=( "$1" )
-    _zlog 'test: completion held'
+    _zrush_log 'test: completion held'
     return 0
   fi
   _zrush_test_handle "$@"
@@ -42,9 +42,9 @@ _zrush_test_release_widget() {
   zle -R
 }
 _zrush_test_fail_widget() {
-  local -a reply
+  local -a REPLY_FIELDS
   _zrush_decode_fields "$_zrush_test_held[1]"
-  local id=$reply[2]
+  local id=$REPLY_FIELDS[2]
   _zrush_test_held=()
   _zrush_test_hold=0
   _zrush_encode_message error "$id" unknown-generation

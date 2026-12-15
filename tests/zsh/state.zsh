@@ -25,9 +25,16 @@ unset ZDOTDIR
 {
   mkdir -p -- $HOME $XDG_CONFIG_HOME || exit 1
   unset ZRUSH_BIN ZRUSH_LOG
+  _zlog() { print -r -- 'user logger' }
+  local user_logger=$functions[_zlog]
   typeset -g _ZRUSH_EXPECTED_BUILD_STAMP=deadbeef ZRUSH_NO_INIT=1
   source $REPO/zsh/zrush.zsh || { out "FATAL: cannot source zrush.zsh"; exit 1 }
   unset ZRUSH_NO_INIT
+  if [[ $functions[_zlog] == "$user_logger" ]]; then
+    ok "shell namespace: sourcing preserves a pre-existing _zlog function"
+  else
+    ng "shell namespace: sourcing replaced _zlog"
+  fi
   local TEST_BUILD_STAMP=$_ZRUSH_EXPECTED_BUILD_STAMP
   (( $+functions[_zrush_history_snapshot_payload] )) || { out "FATAL: _zrush_history_snapshot_payload undefined after source"; exit 1 }
   (( $+functions[_zrush_history_append_payload] )) || { out "FATAL: _zrush_history_append_payload undefined after source"; exit 1 }
@@ -171,6 +178,13 @@ unset ZDOTDIR
   _zrush_close_internal_fd $saved_stderr
   ZRUSH_LOG=$saved_fd_log
 
+  typeset -ga reply=( user 'two words' )
+  if _zrush_key_seqs key:up && [[ $#reply == 2 && $reply[1] == user && $reply[2] == 'two words' ]]; then
+    ok "shell namespace: resolving a symbolic key preserves the user's reply array"
+  else
+    ng "shell namespace: symbolic key resolution failed or changed reply=${(qqqq)reply}"
+  fi
+
   # ---------------- Persistent-session framing ----------------
   # Exercise the same incremental loop as _zrush_worker_read without a process
   # or zle. Every byte boundary is tried, and two responses deliberately share
@@ -192,7 +206,7 @@ unset ZDOTDIR
         if (( st == 0 )); then
           message=$REPLY rx=$REPLY_REST
           _zrush_decode_fields "$message" || { framing_ok=0; break 2 }
-          got+=( "${(j:|:)reply}" )
+          got+=( "${(j:|:)REPLY_FIELDS}" )
           (( ++delivered ))
         elif (( st == 1 )); then
           break
@@ -266,6 +280,11 @@ unset ZDOTDIR
   _zrush_netstring_take "$ready_frame"
   _zrush_worker_handle_message "$REPLY"
   local -i ready_kept_failures=$(( _zrush_worker_ready == 1 && _zrush_worker_failures == 1 ))
+  if [[ $#reply == 2 && $reply[1] == user && $reply[2] == 'two words' ]]; then
+    ok "shell namespace: decoding and receiving worker messages preserve the user's reply array"
+  else
+    ng "shell namespace: worker fields leaked into reply=${(qqqq)reply}"
+  fi
   typeset -gA _zrush_worker_pending=( 41 plan )
   _zrush_netstring_take "$error_frame"
   _zrush_worker_handle_message "$REPLY"
@@ -510,7 +529,7 @@ unset ZDOTDIR
       _zrush_notify_input 2>/dev/null
       (( $#_zrush_worker_txq == 1 )) || hit_wire=0
       if wire_fields "$_zrush_worker_txq[1]"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         (( $#hf == 13 )) || hit_wire=0
         [[ $hf[1] == input && $hf[3] == 7 && $hf[4] == 30 ]] || hit_wire=0
         (( $hf[2] == _zrush_input_gen )) || hit_wire=0
@@ -524,7 +543,7 @@ unset ZDOTDIR
       wire_reset $wire_fd
       _zrush_notify_input 2>/dev/null
       if wire_fields "$_zrush_worker_txq[1]"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         [[ $hf[1] == input && $hf[3] == 0 ]] || hit_wire=0
       else
         hit_wire=0
@@ -547,7 +566,7 @@ unset ZDOTDIR
       _zrush_query= _zrush_fuzzy= _zrush_buf=$'b\1\0w\1ls\0'
       _zrush_finalize
       (( $#_zrush_worker_txq == 1 )) || store_wire=0
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || store_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || store_wire=0
       (( $#sf == 6 )) || store_wire=0
       [[ $sf[1] == store && $sf[3] == cache && $sf[5] == 7 && $sf[6] == $'b\1\0w\1ls\0' ]] || store_wire=0
       store_id=$sf[2]
@@ -579,7 +598,7 @@ unset ZDOTDIR
       _zrush_cc_fp= _zrush_cc_time=0 _zrush_cc_cand_gen=0
       _zrush_query= _zrush_fuzzy= _zrush_buf=$'b\1\0w\1ls\0'
       _zrush_finalize
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || store_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || store_wire=0
       _zrush_encode_message error $sf[2] invalid-payload
       _zrush_netstring_take "$REPLY"
       _zrush_worker_handle_message "$REPLY"
@@ -593,7 +612,7 @@ unset ZDOTDIR
       _zrush_cc_cand_gen=5 _zrush_cc_fp=keep _zrush_cc_time=$EPOCHSECONDS
       _zrush_query='git ' _zrush_fuzzy=lo _zrush_buf=$'b\1\0w\1log\0'
       _zrush_finalize
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || store_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || store_wire=0
       [[ $sf[1] == store && $sf[3] == live ]] || store_wire=0
       (( $#_zrush_cc_staged == 0 )) || store_wire=0
       _zrush_encode_message ok $sf[2] ''
@@ -604,7 +623,7 @@ unset ZDOTDIR
       _zrush_input_gen=7 _zrush_collect_gen=7
       _zrush_query= _zrush_fuzzy= _zrush_buf=
       _zrush_finalize
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || store_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || store_wire=0
       [[ $sf[1] == store && $sf[3] == live && -z $sf[6] ]] || store_wire=0
       (( $#_zrush_cc_staged == 0 && _zrush_cc_cand_gen == 5 )) || store_wire=0
       if (( store_wire )); then
@@ -623,7 +642,7 @@ unset ZDOTDIR
         _zrush_worker_txq=()
         _zrush_collect_gen=$_zrush_input_gen _zrush_buf=
         _zrush_finalize
-        wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || reuse_wire=0
+        wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || reuse_wire=0
         reuse_id=$sf[2] reuse_generation=$sf[4]
         [[ $sf[3] == live && -z $sf[6] ]] || reuse_wire=0
         (( _zrush_reuse_gen == 0 && ${+_zrush_reuse_staged[$reuse_id]} )) || reuse_wire=0
@@ -643,7 +662,7 @@ unset ZDOTDIR
         _zrush_worker_txq=()
         BUFFER='git chec' LBUFFER=$BUFFER CURSOR=$#BUFFER
         _zrush_notify_input
-        wire_fields "$_zrush_worker_txq[1]" && hf=( "${(@)reply}" ) || reuse_wire=0
+        wire_fields "$_zrush_worker_txq[1]" && hf=( "${(@)REPLY_FIELDS}" ) || reuse_wire=0
         if [[ $outcome == ok ]]; then
           [[ $hf[3] == $reuse_generation ]] || reuse_wire=0
         else
@@ -668,20 +687,20 @@ unset ZDOTDIR
       _zrush_hist_reset
       _zrush_request_history history-snapshot $'b\1\0w\1ls\2n\17\0' || hist_wire=0
       snap_gen=$REPLY
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || hist_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || hist_wire=0
       (( $#sf == 4 )) || hist_wire=0
       [[ $sf[1] == history-snapshot && $sf[3] == $snap_gen && $sf[4] == $'b\1\0w\1ls\2n\17\0' ]] || hist_wire=0
       [[ ${_zrush_worker_pending[$sf[2]]} == "history-snapshot $snap_gen" ]] || hist_wire=0
       # The query behind it: the whole buffer as the query, the configured
       # history_limit, and the initial window and selection.
       _zrush_request_plan $snap_gen 'ls -l' 0 1 || hist_wire=0
-      wire_fields "$_zrush_worker_txq[2]" && pf=( "${(@)reply}" ) || hist_wire=0
+      wire_fields "$_zrush_worker_txq[2]" && pf=( "${(@)REPLY_FIELDS}" ) || hist_wire=0
       (( $#pf == 11 )) || hist_wire=0
       [[ $pf[1] == plan && $pf[3] == $snap_gen && $pf[4] == 'ls -l' \
          && $pf[9] == 1234 && $pf[10] == 0 && $pf[11] == 1 ]] || hist_wire=0
       [[ ${_zrush_worker_pending[$pf[2]]} == plan ]] || hist_wire=0
       _zrush_request_plan $snap_gen 'ls -l' 3 5 || hist_wire=0
-      wire_fields "$_zrush_worker_txq[3]" && pf=( "${(@)reply}" ) || hist_wire=0
+      wire_fields "$_zrush_worker_txq[3]" && pf=( "${(@)REPLY_FIELDS}" ) || hist_wire=0
       (( $#pf == 11 && pf[10] == 3 && pf[11] == 5 )) || hist_wire=0
       if (( hist_wire )); then
         ok "history wiring: a snapshot frame and the history plan that reads it back"
@@ -703,7 +722,7 @@ unset ZDOTDIR
       _zrush_hist_unacked=0
       _zrush_hist_reconcile
       (( $#_zrush_worker_txq == 1 )) || update_wire=0
-      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)reply}" ) || update_wire=0
+      wire_fields "$_zrush_worker_txq[1]" && sf=( "${(@)REPLY_FIELDS}" ) || update_wire=0
       (( $#sf == 4 )) || update_wire=0
       [[ $sf[1] == history-append && $sf[4] == b$'\1'$'\0'w$'\1'"$history[$ev]"$'\2'n$'\1'"$ev"$'\0' ]] ||
         update_wire=0
@@ -895,7 +914,7 @@ unset ZDOTDIR
       (( $#_zrush_worker_txq == 2 && _zrush_input_gen == first_gen + 1 )) || queue_wire=0
       [[ $_zrush_worker_txq[1] == $request_frame ]] || queue_wire=0
       if wire_fields "$_zrush_worker_txq[2]"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         [[ $hf[1] == input && $hf[2] == $_zrush_input_gen ]] || queue_wire=0
       else
         queue_wire=0
@@ -943,8 +962,8 @@ unset ZDOTDIR
           PENDING=0
           [[ $_zrush_input_wait == event && $_zrush_completion_actions[1] == tab ]] &&
             (( !_zrush_selected && $#_zrush_worker_txq == 2 )) &&
-            wire_fields "$_zrush_worker_txq[1]" && [[ $reply[1] == input && $reply[6] == ab ]] &&
-            wire_fields "$_zrush_worker_txq[2]" && [[ $reply[1] == flush && $reply[2] == $_zrush_input_gen ]] ||
+            wire_fields "$_zrush_worker_txq[1]" && [[ $REPLY_FIELDS[1] == input && $REPLY_FIELDS[6] == ab ]] &&
+            wire_fields "$_zrush_worker_txq[2]" && [[ $REPLY_FIELDS[1] == flush && $REPLY_FIELDS[2] == $_zrush_input_gen ]] ||
             suppress_wire=0
         else
           (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && !_zrush_listing )) || suppress_wire=0
@@ -961,7 +980,7 @@ unset ZDOTDIR
       (( $#_zrush_worker_txq == 1 && _zrush_input_gen > 0 )) && [[ $_zrush_input_wait == event ]] ||
         suppress_wire=0
       if wire_fields "${_zrush_worker_txq[1]:-}"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         [[ $hf[1] == input && $hf[2] == $_zrush_input_gen ]] || suppress_wire=0
       else
         suppress_wire=0
@@ -994,7 +1013,7 @@ unset ZDOTDIR
       (( _zrush_plan_nlines == 0 && _zrush_plan_npos == 0 && !_zrush_listing )) || decor_wire=0
       [[ $_zrush_plan_kind == none ]] || decor_wire=0
       if wire_fields "${_zrush_worker_txq[1]:-}"; then
-        hf=( "${(@)reply}" )
+        hf=( "${(@)REPLY_FIELDS}" )
         [[ $hf[1] == input && $hf[2] == $_zrush_input_gen && $hf[3] == 0 && $hf[12] == ab ]] ||
           decor_wire=0
       else
@@ -1018,7 +1037,7 @@ unset ZDOTDIR
         _zrush_syn_settle
         if (( $#_zrush_worker_txq == 1 && _zrush_input_decor && !$#_zrush_input_wait )) &&
             wire_fields "$_zrush_worker_txq[1]" &&
-            [[ $reply[1] == input && $reply[3] == 0 && $reply[6] == file && $reply[12] == "$BUFFER" ]]; then
+            [[ $REPLY_FIELDS[1] == input && $REPLY_FIELDS[3] == 0 && $REPLY_FIELDS[6] == file && $REPLY_FIELDS[12] == "$BUFFER" ]]; then
           ok "line finish: a deferred input uses the current query and buffer for decoration"
         else
           ng "line finish: missing or incorrect decoration-only input"

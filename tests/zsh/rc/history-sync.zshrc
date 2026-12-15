@@ -15,16 +15,16 @@ autoload -Uz compinit
 compinit -u -d ${ZRUSH_TEST_TMP:-${TMPDIR:-/tmp}}/zcompdump-zrush-histsync
 source <($ZRUSH_REAL_BIN init zsh)
 
-_zrt_dump_postdisplay() { _zlog "TESTPOST=${(qqqq)POSTDISPLAY}" }
+_zrt_dump_postdisplay() { _zrush_log "TESTPOST=${(qqqq)POSTDISPLAY}" }
 zle -N _zrt-dump-postdisplay _zrt_dump_postdisplay
 bindkey '^Xp' _zrt-dump-postdisplay
 
-_zrt_dump_kind() { _zlog "TESTKIND=kind=$_zrush_plan_kind sel=$_zrush_selected listing=$_zrush_listing npos=$_zrush_plan_npos" }
+_zrt_dump_kind() { _zrush_log "TESTKIND=kind=$_zrush_plan_kind sel=$_zrush_selected listing=$_zrush_listing npos=$_zrush_plan_npos" }
 zle -N _zrt-dump-kind _zrt_dump_kind
 bindkey '^Xk' _zrt-dump-kind
 
 # ^Xi: history index latch and fingerprint baseline; see tests/zsh/rc/history.zshrc.
-_zrt_dump_hist() { _zlog "TESTHIST=gen=$_zrush_hist_gen head=$_zrush_hist_head count=$_zrush_hist_count unacked=$_zrush_hist_unacked" }
+_zrt_dump_hist() { _zrush_log "TESTHIST=gen=$_zrush_hist_gen head=$_zrush_hist_head count=$_zrush_hist_count unacked=$_zrush_hist_unacked" }
 zle -N _zrt-dump-hist _zrt_dump_hist
 bindkey '^Xi' _zrt-dump-hist
 
