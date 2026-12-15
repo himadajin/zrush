@@ -78,7 +78,7 @@ pub(crate) fn compute(
             matched.push((idx, hit));
         }
     }
-    let common_prefix = crate::matching::common_prefix(prefix_texts.into_iter());
+    let common_prefix = crate::matching::common_prefix(&prefix_texts);
 
     let ranked = ranking::rank(&matched, params.producer.order());
     let candidates: Vec<record::Candidate<'_>> = ranked

@@ -457,7 +457,8 @@ wire の byte-exact な形と receiver の置換規則は
   すべて除外し、literal マッチがなければ `mode` が許す approximate マッチを残す。
   この規則は補完一覧と履歴一覧の両方に適用する。`smart-case` はクエリが全小文字のとき大小を無視する。
   結果順を含む意味論の規範は cli-protocol.md「Matching and Ranking Semantics」節。
-- common-prefix は prefix 階層マッチのバイト単位 LCP(cli-protocol.md)。
+- common-prefix は prefix 階層マッチの最長共通接頭辞。全件が有効な UTF-8 なら文字の途中では切らない。
+  それ以外はバイト単位で求める(cli-protocol.md「common-prefix Semantics」節)。
 
 ## Display
 
