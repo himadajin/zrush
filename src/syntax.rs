@@ -201,7 +201,6 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
     let mut command_position = true;
     let mut precommand: Option<Precommand> = None;
     let mut precommand_value = false;
-    let mut options_done = false;
     let mut redirect_pending = false;
 
     for raw in &lexed.tokens {
@@ -216,7 +215,6 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
                     command_position = true;
                     precommand = None;
                     precommand_value = false;
-                    options_done = false;
                     redirect_pending = false;
                 }
             }
@@ -231,14 +229,10 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
                     if precommand_value {
                         // This is an argument consumed by the wrapper, not
                         // the command that follows it.
-                        kind = TokenKind::Word;
                         precommand_value = false;
-                    } else if !options_done && is_option_word(word, raw_word) {
+                    } else if is_option_word(word, raw_word) {
                         kind = TokenKind::Option;
                         precommand_value = precommand_takes_value(wrapper, raw_word);
-                    } else if !options_done && is_end_of_options(word, raw_word) {
-                        kind = TokenKind::Option;
-                        options_done = true;
                     } else if is_assignment(word, raw_word) {
                         kind = TokenKind::Assignment;
                     } else {
@@ -253,7 +247,6 @@ pub(crate) fn analyze<R: Resolver>(input: &[u8], context: &mut LexContext<'_, R>
                         kind = TokenKind::Precommand;
                         precommand = Some(wrapper);
                         precommand_value = false;
-                        options_done = false;
                     } else if is_reserved(snapshot, word, raw_word) {
                         kind = TokenKind::Reserved;
                         command_position = reserved_starts_command(raw_word);
@@ -390,10 +383,6 @@ fn precommand_takes_value(precommand: Precommand, option: &[u8]) -> bool {
 
 fn is_option_word(word: &RawWord, raw_word: &[u8]) -> bool {
     word.plain && raw_word.len() > 1 && raw_word[0] == b'-'
-}
-
-fn is_end_of_options(word: &RawWord, raw_word: &[u8]) -> bool {
-    word.plain && raw_word == b"--"
 }
 
 fn is_assignment(word: &RawWord, raw_word: &[u8]) -> bool {
