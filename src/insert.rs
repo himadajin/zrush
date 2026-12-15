@@ -47,8 +47,6 @@ pub(crate) fn build(
         && batch.s_hidden.is_empty()
         && !candidate.w.ends_with(b"/")
     {
-        // stat path = rd + match-text, raw bytes (cli-protocol.md
-        // "合成 `/`"); match-text prefers `m`, falling back to `w`.
         let mut path = Vec::with_capacity(batch.rd.len() + candidate.match_text().len());
         path.extend_from_slice(batch.rd);
         path.extend_from_slice(candidate.match_text());
@@ -62,8 +60,6 @@ pub(crate) fn build(
     out.extend_from_slice(batch.s_vis);
     out.extend_from_slice(batch.i_hidden);
 
-    // nospace: any visible/hidden/ignored suffix is present, or a `/`
-    // got synthesized above (cli-protocol.md "末尾スペース").
     let nospace = synthesized
         || !batch.s_vis.is_empty()
         || !batch.s_hidden.is_empty()

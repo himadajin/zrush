@@ -5,13 +5,8 @@ zrush.zsh(zsh 側)と `zrush` バイナリ(Rust 側)の入出力仕様。
 
 ## How to Read This Document
 
-節の冒頭に「検証:」行がある節は、そこに挙げたテストがその節の規範を機械検証している。
-挙げられた規範を破れば、そのテストが落ちる。
-検証行の無い節、および検証行が挙げていない規範は、散文だけが規範の在処であり、破ってもテストは落ちない
-(自由に変えてよいという意味ではない。この文書が真実であることは変わらない)。
-
-節の一部だけが機械検証されている場合は、検証行がその範囲を明示する。
-検証行が挙げるのはテストの所在(ディレクトリまたはファイル)までで、個々のベクタ名は挙げない。
+節の冒頭の「検証:」行は、主な検証項目と対応するテストの所在を示す。
+記載のない項目にもテストがある場合がある。テストの有無にかかわらず、この文書が規範を定める。
 ゴールデンベクタ群の構成・追加手順・カバー範囲は `tests/vectors/README.md`。
 
 ## Build Stamp
@@ -36,8 +31,10 @@ zrush.zsh(zsh 側)と `zrush` バイナリ(Rust 側)の入出力仕様。
 
 ## Common Conventions
 
-> 検証: 制御バイトを含む候補・値の除外(送信側の保証)のうち「compsys Capture Profile」の分 —
-> `tests/vectors/encode/`(`zsh -f tests/zsh/vectors.zsh`)。他の profile の分を固定するテストは無い。
+> 検証: フレーミング用の制御バイトを含む候補・値の除外は「compsys Capture Profile」では
+> `tests/vectors/encode/`(`zsh -f tests/zsh/vectors.zsh`)が検査する。
+> 「history profile」では `tests/zsh/state.zsh` が除外条件を、`tests/driver/hist_lifecycle.rs` が
+> SOH を含む行が履歴メニューに現れないことを検査する。
 
 - 対話シェルごとに `zrush worker` を最大 1 プロセス常駐させ、複数のメッセージを同じ
   stdin/stdout セッションで処理する。ワーカーは namespace 同期以外の最初の実メッセージ
@@ -57,10 +54,10 @@ zrush.zsh(zsh 側)と `zrush` バイナリ(Rust 側)の入出力仕様。
 
 ### Exit Codes
 
-> 検証: `zrush worker` の in-band エラー応答 — `tests/vectors/plan/`(ランナーは `tests/vectors.rs`)。
-> `--help` の exit 0、未知サブコマンドと `zrush config` への余計な引数の exit 2 — `tests/cli.rs`。
-> `zrush init` の未指定・未知シェル・余計な引数の exit 2 — `tests/cli.rs`。
-> exit 1 と、`-h` / `help` サブコマンドを固定するテストは無い。
+> 検証: worker が要求を `error` で拒否し、セッションを exit 0 で終えること — `tests/vectors/reject/`(`tests/vectors.rs`)。
+> 不正なフレームによる exit 1 — `tests/cli.rs`。control-fd の初期化失敗や watchdog による abort の exit 1、
+> control-fd の引数不備による exit 2 — `tests/worker_control.rs`。
+> `--help` の exit 0、未知のサブコマンドと `config` / `init` の引数不備による exit 2 — `tests/cli.rs`。
 
 | コード | 意味 |
 |---|---|
@@ -667,8 +664,8 @@ current input は最後に受理した `input` 通知そのもの(その全フ�
 ### `candidate_payload` (Candidate Record Stream)
 
 > 検証(この節と以下の小節): 送信側(zsh のエンコーダ)の発行規範 — `tests/vectors/encode/`(`zsh -f tests/zsh/vectors.zsh`)。
-> worker セッションを通した受信側(Rust のパーサ)の解釈規範と、候補ストリーム framing error の
-> `invalid-payload` 応答 — `tests/vectors/plan/`(`tests/vectors.rs`)。
+> worker セッションを通した受信側(Rust のパーサ)の解釈 — `tests/vectors/plan/`。
+> 候補ストリームの framing error に対する `invalid-payload` 応答 — `tests/vectors/reject/`。いずれも `tests/vectors.rs` が実行する。
 > パーサの全域性 — `src/record.rs` の proptest。
 > 「history profile」の送信側規範(イベント番号との対応、制御バイト行の除外、バイト上限での打ち切り) —
 > `tests/zsh/state.zsh`。受信側の解釈は上記のベクタが覆う。
@@ -855,8 +852,7 @@ index から作られた一覧を履歴一覧、その候補を履歴候補と�
 > 任意の入力に対して出力がワイヤ形状の不変条件を満たすことは `src/plan.rs` の proptest。
 > ゴールデンは `f = 1` の候補を含まないため、`/` 合成だけはこの検証の対象外(`tests/vectors/README.md`)。その検証手段は「Insertion Text」節の検証行。
 > 「Offset Rules」の範囲の上界は、この proptest が生成した任意の入力について参照パーサ側で検査される
-> (レイアウトが listing text の外を指すオフセットを出力しないこと)。上界を破るプランの拒否は「zsh-Side Behavior on Errors (Normative)」節の検証行。
-> ただし、受信側が用いる文字数が Rust 側の文字数以上であるべき規範は、どのテストも固定していない。
+> (レイアウトが listing text の外を指すオフセットを出力しないこと)。上界を破るプランの拒否は「Response Validation and zsh-Side Application (Normative)」節の検証行。
 > 制御バイト→スペース正規化(表示テキスト・表示幅・パディング・切り詰め・オフセットへの反映と、挿入テキストが原文のままであること)— `src/plan.rs` の単体テスト。
 
 同じ形式を `plan-ready` event の `plan_body` にも用いる(「Input Notifications and Worker Events」節)。
@@ -962,7 +958,7 @@ zsh は選択変更時に最終行を対応する文字列へ置き換えるだ�
   見出しテキストにも候補テキストと同じ制御バイト→スペース正規化を適用する
   (表示行フィールドは改行を含まない)。
 - 通常補完は全一致候補をグループ化してから窓を取り、グループ途中からでも元の見出しを使う。
-  行予算 2 以上では位置表示の 1 行を先に予約する。
+  まず行予算をすべて使って全候補が収まるかを調べる。収まらず、かつ行予算が 2 以上の場合だけ、位置表示に 1 行を割り当てる。
 - **セル幅**: `gmaxw = max(1, min(width, グループ全メンバーの表示幅の最大値))`。
 - **列数**: 補完一覧は `cols = clamp(floor((width + 2) / (gmaxw + 2)), 1, 8)`、
   履歴一覧は常に `cols = 1`。
@@ -1052,7 +1048,8 @@ zsh は受け取った遷移を実行する。窓内の移動に通信は不要�
 
 #### Zero Matches
 
-common-prefix(空も可)+ `L = 0` + `P = 0` + `H = 0` と window / indicators の、ちょうど 6 フィールドを出力して exit 0
+一致が 0 件でも worker はセッションを継続する。プラン本体は
+common-prefix(空も可)、`L = 0`、`P = 0`、`H = 0`、window、indicators の 6 フィールドからなる
 (総フィールド数の式 `6 + L + H + 3P` と整合する)。
 表示行・ハイライトエントリ・セル範囲・ナビゲーション・挿入テキストのいずれのフィールドも存在しない。
 zsh は一覧を消す。
@@ -1075,12 +1072,11 @@ zsh は一覧を消す。
 
 ### Matching and Ranking Semantics
 
-> 検証: モードの累積性・ティアの序列と literal / approximate グループ分類・smart-case の真偽両方・誤字許容の範囲(候補の接頭辞に対する 1 編集、1 文字クエリでは不適用)・非 UTF-8 バイト列でもマッチすること —
+> 検証: モードの累積性・ティアの序列と literal / approximate グループ分類・smart-case の真偽両方・誤字許容の範囲(候補の接頭辞に対する 1 編集、1 バイトのクエリでは不適用)・非 UTF-8 バイト列でもマッチすること —
 > `src/matching.rs` の単体テスト(小さなアルファベット上での DP 参照実装との網羅照合を含む)。
 > literal の存在による approximate の抑止・approximate だけが存在する場合の保持・両 profile の結果順・ティア順のソートと同点時の candidate payload 順保存 — `src/ranking.rs`。
 > history profile がマッチ品質で並べ替えないこと・隠し候補の除外(空クエリと非ドットのクエリで落ちること、`.` 始まりのクエリで残ること、`f = 1` でないバッチには掛からないこと、common-prefix に入らないこと)— `src/plan.rs`。
 > completion/history profile ごとの結果順と common-prefix — `src/plan.rs`。history profile のプラン全体 — `tests/vectors/plan/`。
-> 大文字小文字の畳み込みを ASCII に限る規範は、どのテストも固定していない。
 
 - **隠し候補の除外**: クエリの先頭バイトが `.` でないとき、`f = 1` のバッチに属し match-text が `.` で始まる候補を、ティア判定より前に除外する(空クエリも「`.` で始まらない」に含む)。
   除外した候補は一覧にも common-prefix にも入らない。
@@ -1094,7 +1090,7 @@ zsh は一覧を消す。
     誤字許容は**候補の接頭辞に対する**編集距離 ≤ 1 として判定する
     (候補の残り接尾辞は自由: `gti` → `git-lfs` も拾う)。
     また誤字許容はクエリが 2 バイト以上のときのみ適用する
-    (1 文字クエリでは任意の 1 文字接頭辞が 1 編集以内となり全候補一致のノイズになるため)。
+    (1 バイトのクエリでは任意の 1 バイトの接頭辞が 1 編集以内となり全候補一致のノイズになるため)。
 - 4 つのティアを 2 グループに分ける: **literal** は prefix と substring、
   **approximate** は edit(誤字許容)と fuzzy(文字順保存のあいまい一致)。
   `mode` は候補を拾える最も緩いティアを定める上限であり、このグループ分けや後述の抑止によって
@@ -1131,7 +1127,7 @@ zsh は一覧を消す。
 
 > 検証: プランの受理条件(下記の拒否条件)— `tests/vectors/reject-plan/` を、
 > Rust の参照パーサ `src/wire.rs`(`tests/vectors.rs`)と zsh の `_zrush_parse_plan`(`zsh -f tests/zsh/vectors.zsh`)の双方が拒否することを検査する。
-> 破棄と「セッション内 1 回警告」の実挙動 — 実際の zle 配線に対するスモークテスト `tests/driver/death.rs`(`cargo test --test driver`)。
+> worker 終了後の警告、再起動、連続失敗時の無効化 — `tests/driver/death.rs`(`cargo test --test driver`)。
 
 - zsh は応答の外側/nested netstring、固定フィールド数、kind、canonical な request_id、
   および request_id が未完了要求の 1 つに対応することを検証する。不正なら worker セッションを壊れたものとして終了する。
@@ -1203,7 +1199,6 @@ zsh は一覧を消す。
 > 検証: 既定出力 — `src/config.rs` の `default_output_matches_contract_example` が**下の出力例そのものを読んで** `zrush config` の出力と突き合わせる(この文書が唯一のコピー)。
 > クォート規律・設定値の反映・不正値の既定値フォールバックと警告・キーバインド配列(正規化後の重複解決を含む)— `src/config.rs`。
 > `$XDG_CONFIG_HOME` からの設定ファイル読み込み、および不正値・構文エラーがあっても exit 0 すること — `tests/cli.rs`。
-> config パス解決は `$XDG_CONFIG_HOME` が設定されていてファイルが存在する経路のみ検査される。未設定・空文字列で `~/.config` に落ちる規範を固定するテストは無い。
 > zsh 側の規範(`emulate -L zsh` での source、`key:` の `$terminfo` 解決、`main` キーマップへの bindkey)は、既定キーバインドの範囲で `cargo test --test driver`(実 pty 上の host zsh に既定キーを送る)がスモークテストする。
 
 config.toml を解決・検証し、zsh が `source` できる形で設定値とキーバインド定義を出力する。
@@ -1304,9 +1299,8 @@ typeset -ga ZRUSH_CFG_WARNINGS=()
 
 > 検証: 起動パースと exit 2(未指定・未知シェル・余計な引数)、2 本の prelude 行の形とその後に続く
 > 埋め込みスクリプト本体がリポジトリの `zsh/zrush.zsh` とバイト一致すること — `tests/cli.rs`。
-> `$ZRUSH_BIN` が既に設定されている場合に prelude の `${ZRUSH_BIN:-...}` 展開が
-> それを優先して使う規範自体は通常の zsh パラメータ展開であり、`tests/cli.rs` は固定しない
-> (`tests/driver/` の pty ハーネスがテスト用ランチャー `zrush-fake-worker` を `$ZRUSH_BIN` に指定してこの経路を通しで使う)。
+> 既存の `$ZRUSH_BIN` を優先する経路は、`tests/driver/` の pty ハーネスが
+> テスト用ランチャー `zrush-fake-worker` を `$ZRUSH_BIN` に指定して使う。
 
 zsh 側の `.zshrc` が source する zle 統合スクリプトを標準出力へ書き出す。
 スクリプト本体はビルド時にバイナリへ埋め込まれる。

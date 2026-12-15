@@ -270,10 +270,8 @@ impl QueryMatcher {
     /// (cli-protocol.md): char offsets over the lossy UTF-8 reading,
     /// 0-based, sorted and merged; empty = no position info (empty query).
     ///
-    /// Second pass by design: callers run this only on the top-ranked
-    /// (at most max-lines) candidates, so the fuzzy tier's re-match --
-    /// the one thing the hit cannot carry -- stays cheap, and `classify`
-    /// stays allocation-free for the full set.
+    /// Layout requests spans only for displayed cells with a match offset.
+    /// This defers the fuzzy re-match until after windowing.
     pub fn spans(&mut self, cand_raw: &[u8], hit: TierHit) -> Vec<CharSpan> {
         let q_len = self.query.bytes.len();
         if q_len == 0 {

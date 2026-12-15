@@ -391,9 +391,8 @@ fn a_zero_candidate_prefix_leaves_compsys_state_intact() {
     );
 }
 
-/// Hidden files: the fork collects them unconditionally (globdots,
-/// behavior.md "Candidate Collection") and the matcher keeps them out until the query
-/// starts with a dot (cli-protocol.md "隠し候補の除外").
+/// See behavior.md "Candidate Collection" and cli-protocol.md
+/// "Matching and Ranking Semantics".
 #[test]
 fn hidden_entries_stay_out_until_the_query_starts_with_a_dot() {
     let mut host = Host::boot();

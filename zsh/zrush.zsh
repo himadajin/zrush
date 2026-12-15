@@ -604,8 +604,8 @@ _zrush_encode_batch() {
   done
   local _rd=
   if (( $#isfile )); then
-    # Resolve the real directory for insertion-time '/' handling. Tilde expansion
-    # requires the unquoted nested ${}; see notes-zpty.md "置換範囲モデル".
+    # Keep the nested expansion unquoted so zsh can expand a leading tilde
+    # in the directory used for stat (cli-protocol.md "Batch Header Record").
     _rd=${${(Qe)~${:-$IPREFIX${(v)hpre}}}}
   fi
   local -a _vals=(
@@ -2828,11 +2828,7 @@ _zrush_hist_latch() {  # generation head count
   return 0
 }
 
-# Is this history line one the sender excludes wholesale (cli-protocol.md
-# "history profile")? Empty lines and lines carrying a framing byte. The
-# snapshot walk repeats this test inline rather than calling here: one zsh
-# function call per history entry measures ~4us, which is ~90ms of the 100ms
-# deadline at the 20000-entry retention cap.
+# The snapshot walk inlines this predicate to avoid a function call per entry.
 _zrush_hist_excluded() {  # line
   [[ -z $1 || $1 == *$'\0'* || $1 == *$'\1'* || $1 == *$'\2'* ]]
 }
@@ -2867,9 +2863,7 @@ _zrush_history_snapshot_payload() {  # -> REPLY = payload, REPLY_HEAD/REPLY_COUN
     (( total + size > _ZRUSH_HISTORY_PAYLOAD_MAX_BYTES )) && break
     (( total += size ))
     block+=$'\0'w$'\1'$line$'\2'n$'\1'$event
-    # Appending to a zsh string or array copies everything it already holds, so
-    # growing either one record at a time is quadratic. Sealing the open block
-    # every 16 records bounds both copies and keeps the total linear.
+    # Batch records to limit string copies and grow the array less often.
     (( ++pending < 16 )) || { blocks+=( "$block" ); block=; pending=0; }
   done
   blocks+=( "$block" )

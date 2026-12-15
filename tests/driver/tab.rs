@@ -54,12 +54,8 @@ fn pending_tab_flushes_the_quiet_period_and_starts_selection_on_arrival() {
     );
 }
 
-/// `[insert].tab = "common-prefix"` over a leading dash run. The widening
-/// rule keeps the run in the collection string so compsys yields option
-/// candidates, and compsys returns those dash-included; the run must
-/// therefore stay in the query too, or the common-prefix insertion prepends a
-/// second dash (behavior.md "広げ規則"). A compdef fixture pins the candidate
-/// set: the real `ls -` option list differs per platform.
+/// See behavior.md "Candidate Collection". A compdef fixture pins the
+/// candidate set because the real `ls -` option list differs per platform.
 #[test]
 fn common_prefix_tab_over_a_leading_dash_run_does_not_double_the_dash() {
     let mut host = Host::boot();
