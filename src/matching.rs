@@ -696,6 +696,33 @@ mod tests {
         assert_eq!(spans(b"", b"docs", Mode::Typo), Vec::new());
     }
 
+    #[test]
+    fn fuzzy_spans_count_each_unicode_scalar_in_the_candidate() {
+        for (candidate, positions) in [
+            ("が-g---i---t", [2, 6, 10]),
+            ("か\u{3099}-g---i---t", [3, 7, 11]),
+            ("a\u{301}-g---i---t", [3, 7, 11]),
+            ("👩\u{200d}💻-g---i---t", [4, 8, 12]),
+            ("ga\u{301}---i---t", [0, 6, 10]),
+        ] {
+            assert_eq!(
+                spans(b"git", candidate.as_bytes(), Mode::Typo),
+                positions.map(|i| (i, i + 1)),
+                "{candidate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fuzzy_matching_keeps_combining_marks_in_the_query() {
+        let query = "か\u{3099}x";
+        assert_eq!(tier(query, "---か---x", Mode::Typo), None);
+        assert_eq!(
+            spans(query.as_bytes(), "---か\u{3099}---x".as_bytes(), Mode::Typo),
+            [(3, 5), (8, 9)]
+        );
+    }
+
     /// Cross-check the O(|q|) case analysis against a straightforward
     /// OSA (Damerau-Levenshtein without repeated edits) DP reference,
     /// exhaustively over a small alphabet.
