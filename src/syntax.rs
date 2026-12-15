@@ -116,15 +116,15 @@ impl PathResolver {
         false
     }
 
-    fn entries_for(&mut self, directory: &[u8]) -> Option<BTreeSet<Vec<u8>>> {
+    fn entries_for(&mut self, directory: &[u8]) -> Option<&BTreeSet<Vec<u8>>> {
         let modified = fs::metadata(os_path(directory)).ok()?.modified().ok()?;
 
-        if let Some(cache) = self
+        if let Some(index) = self
             .directories
             .iter()
-            .find(|cache| cache.path == directory && cache.modified == modified)
+            .position(|cache| cache.path == directory && cache.modified == modified)
         {
-            return Some(cache.entries.clone());
+            return Some(&self.directories[index].entries);
         }
 
         let entries = fs::read_dir(os_path(directory))
@@ -137,9 +137,9 @@ impl PathResolver {
         self.directories.push(DirectoryCache {
             path: directory.to_vec(),
             modified,
-            entries: entries.clone(),
+            entries,
         });
-        Some(entries)
+        self.directories.last().map(|cache| &cache.entries)
     }
 }
 
