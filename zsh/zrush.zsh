@@ -920,10 +920,11 @@ _zrush_reuse_drop() {
   return 0
 }
 
-_zrush_reuse_track() {  # widened collection string
-  if [[ $1 != "$_zrush_reuse_query" || $PWD != "$_zrush_reuse_cwd" ]]; then
+_zrush_prepare_input() {  # -> REPLY_WIDENED, REPLY_QUERY, REPLY_WORD
+  _zrush_widen "$LBUFFER"
+  if [[ $REPLY_WIDENED != "$_zrush_reuse_query" || $PWD != "$_zrush_reuse_cwd" ]]; then
     _zrush_reuse_drop
-    _zrush_reuse_query=$1 _zrush_reuse_cwd=$PWD
+    _zrush_reuse_query=$REPLY_WIDENED _zrush_reuse_cwd=$PWD
   fi
   return 0
 }
@@ -2451,20 +2452,18 @@ _zrush_request_plan() {  # candidate-generation query offset selected
 # A decoration-only notification follows one rule set instead (behavior.md
 # "Candidate Collection"): candidate_generation is always 0 with no cache check,
 # it is never pending, and the listing-side events it draws are discarded.
-_zrush_send_input() {  # [1 = decoration-only]
+_zrush_send_input() {  # widened query decoration-only
   emulate -L zsh
   setopt localoptions typesetsilent no_monitor no_notify
-  local -i decor=${1:-0}
+  local -i decor=$3
   (( !_zrush_worker_stopping && !_zrush_worker_runtime_tainted )) || return 1
   # A notification is a real message, so it is what starts the worker when none
   # is running. It happens before the cache is consulted because a fresh session
   # holds no slots and drops the latch (behavior.md "Worker Lifecycle").
   _zrush_worker_ensure_session || return 1
 
-  _zrush_widen "$LBUFFER"
-  _zrush_query=$REPLY_WIDENED
-  _zrush_reuse_track "$_zrush_query"
-  _zrush_fuzzy=${REPLY_QUERY//$'\0'/}   # the sender must strip NUL from the query
+  _zrush_query=$1
+  _zrush_fuzzy=${2//$'\0'/}
 
   local -i cand_gen=0 latched=0
   if (( !decor )); then
@@ -3021,8 +3020,8 @@ _zrush_notify_input() {
   _zrush_rh_clear_sel
   _zrush_apply_indicator
 
-  _zrush_widen "$LBUFFER"
-  _zrush_reuse_track "$REPLY_WIDENED"
+  _zrush_prepare_input
+  local widened=$REPLY_WIDENED query=$REPLY_QUERY
   if [[ -z ${BUFFER//[[:space:]]/} ]]; then
     _zrush_teardown
     _zrush_rh_clear_syn
@@ -3038,7 +3037,7 @@ _zrush_notify_input() {
 
   (( KEYS_QUEUED_COUNT || PENDING )) && return 0
 
-  _zrush_send_input $decor
+  _zrush_send_input "$widened" "$query" $decor
   return 0
 }
 
@@ -3106,7 +3105,8 @@ _zrush_syn_settle() {
   fi
   if (( gen <= 0 )); then
     # Input pressure held the notification back; make the one this line needs.
-    _zrush_send_input 1 || return 0
+    _zrush_prepare_input
+    _zrush_send_input "$REPLY_WIDENED" "$REPLY_QUERY" 1 || return 0
     gen=$_zrush_input_gen
     (( gen > 0 )) || return 0
   fi

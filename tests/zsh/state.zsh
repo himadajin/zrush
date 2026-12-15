@@ -473,7 +473,7 @@ unset ZDOTDIR
       ZRUSH_CFG_TRAILING_SPACE=true ZRUSH_CFG_MIN_INPUT=0 ZRUSH_CFG_HISTORY_LIMIT=1234
       ZRUSH_CFG_DELAY_MS=30
       LINES=11 COLUMNS=80
-      BUFFER= LBUFFER= RBUFFER=
+      BUFFER=g LBUFFER=g RBUFFER= CURSOR=1
       local -a sf=() pf=() hf=()
       local store_id=
 
@@ -487,7 +487,7 @@ unset ZDOTDIR
       _zrush_cc_stage 400
       _zrush_cc_commit 400 7
       local -i hit_wire=1
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       (( $#_zrush_worker_txq == 1 )) || hit_wire=0
       if wire_fields "$_zrush_worker_txq[1]"; then
         hf=( "${(@)reply}" )
@@ -502,7 +502,7 @@ unset ZDOTDIR
       # A miss names the reserved 0 instead, and the notification is not latch-backed.
       _zrush_cc_invalidate
       wire_reset $wire_fd
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       if wire_fields "$_zrush_worker_txq[1]"; then
         hf=( "${(@)reply}" )
         [[ $hf[1] == input && $hf[3] == 0 ]] || hit_wire=0
@@ -598,8 +598,8 @@ unset ZDOTDIR
       local -i reuse_wire=1
       for outcome in ok changed invalid-payload superseded; do
         wire_reset $wire_fd
-        LBUFFER='git che'
-        _zrush_send_input
+        BUFFER='git che' LBUFFER=$BUFFER CURSOR=$#BUFFER
+        _zrush_notify_input
         _zrush_worker_txq=()
         _zrush_collect_gen=$_zrush_input_gen _zrush_buf=
         _zrush_finalize
@@ -608,10 +608,10 @@ unset ZDOTDIR
         [[ $sf[3] == live && -z $sf[6] ]] || reuse_wire=0
         (( _zrush_reuse_gen == 0 && ${+_zrush_reuse_staged[$reuse_id]} )) || reuse_wire=0
         if [[ $outcome == changed ]]; then
-          LBUFFER='git checkout '
-          _zrush_send_input
-          LBUFFER='git che'
-          _zrush_send_input
+          BUFFER='git checkout ' LBUFFER=$BUFFER CURSOR=$#BUFFER
+          _zrush_notify_input
+          BUFFER='git che' LBUFFER=$BUFFER CURSOR=$#BUFFER
+          _zrush_notify_input
         fi
         if [[ $outcome == ok || $outcome == changed ]]; then
           _zrush_encode_message ok $reuse_id ''
@@ -621,8 +621,8 @@ unset ZDOTDIR
         _zrush_netstring_take "$REPLY"
         _zrush_worker_handle_message "$REPLY"
         _zrush_worker_txq=()
-        LBUFFER='git chec'
-        _zrush_send_input
+        BUFFER='git chec' LBUFFER=$BUFFER CURSOR=$#BUFFER
+        _zrush_notify_input
         wire_fields "$_zrush_worker_txq[1]" && hf=( "${(@)reply}" ) || reuse_wire=0
         if [[ $outcome == ok ]]; then
           [[ $hf[3] == $reuse_generation ]] || reuse_wire=0
@@ -861,11 +861,11 @@ unset ZDOTDIR
       _zrush_query= _zrush_fuzzy=
       _zrush_request_store live $'b\1\0' 5 >/dev/null
       local request_frame=$_zrush_worker_txq[1]
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       local -i first_gen=$_zrush_input_gen
       _zrush_send_flush 2>/dev/null
       (( $#_zrush_worker_txq == 3 )) || queue_wire=0
-      _zrush_send_input 2>/dev/null
+      _zrush_notify_input 2>/dev/null
       (( $#_zrush_worker_txq == 2 && _zrush_input_gen == first_gen + 1 )) || queue_wire=0
       [[ $_zrush_worker_txq[1] == $request_frame ]] || queue_wire=0
       if wire_fields "$_zrush_worker_txq[2]"; then
@@ -899,6 +899,7 @@ unset ZDOTDIR
         _zrush_plan_kind=compsys _zrush_plan_nlines=2 _zrush_plan_npos=1 _zrush_listing=1
         _zrush_last_buffer=old _zrush_last_cursor=0
         _zrush_input_gen=41 _zrush_input_pending=1
+        _zrush_reuse_query='git ' _zrush_reuse_cwd=$PWD _zrush_reuse_gen=7
         _zrush_worker_txq=( "$queued_input" )   # the old generation's unhanded frame
         case $why in
           blank)     BUFFER='   ' LBUFFER='   ' CURSOR=3 ;;
@@ -909,6 +910,7 @@ unset ZDOTDIR
         [[ $why == pressure ]] && PENDING=0
         (( $#_zrush_worker_txq == 0 )) || suppress_wire=0
         (( _zrush_input_gen == 0 && _zrush_input_pending == 0 )) || suppress_wire=0
+        (( _zrush_reuse_gen == 0 )) || suppress_wire=0
         if [[ $why == pressure ]]; then
           (( _zrush_plan_nlines == 2 && _zrush_listing == 1 )) || suppress_wire=0
           [[ $_zrush_plan_kind == compsys ]] || suppress_wire=0
@@ -933,9 +935,9 @@ unset ZDOTDIR
         suppress_wire=0
       fi
       if (( suppress_wire )); then
-        ok "suppression: a blank buffer, min-input and input pressure invalidate the generation and send nothing"
+        ok "suppression: blank, min-input and input pressure discard stale live candidates and send nothing"
       else
-        ng "suppression: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen pending=$_zrush_input_pending L=$_zrush_plan_nlines kind=$_zrush_plan_kind"
+        ng "suppression: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen reuse=$_zrush_reuse_gen pending=$_zrush_input_pending L=$_zrush_plan_nlines kind=$_zrush_plan_kind"
       fi
       ZRUSH_CFG_MIN_INPUT=0
 
@@ -973,6 +975,26 @@ unset ZDOTDIR
         ng "min-input with decoration on: ${#_zrush_worker_txq} frame(s) queued gen=$_zrush_input_gen decor=$_zrush_input_decor pending=$_zrush_input_pending latch=$_zrush_cc_cand_gen kind=$_zrush_plan_kind"
       fi
       _zrush_cc_fp= _zrush_cc_time=0 _zrush_cc_cand_gen=0
+
+      # Exercise the direct send in behavior.md "Line-Finish Settle".
+      wire_reset $wire_fd
+      local saved_wait=$functions[_zrush_worker_wait]
+      functions[_zrush_worker_wait]='return 1'
+      {
+        ZRUSH_CFG_SYNTAX_ENABLED=true
+        BUFFER='ls dir/file' LBUFFER=$BUFFER CURSOR=$#BUFFER
+        _zrush_syn_settle
+        if (( $#_zrush_worker_txq == 1 && _zrush_input_decor && !_zrush_input_pending )) &&
+            wire_fields "$_zrush_worker_txq[1]" &&
+            [[ $reply[1] == input && $reply[3] == 0 && $reply[6] == file && $reply[12] == "$BUFFER" ]]; then
+          ok "line finish: a deferred input uses the current query and buffer for decoration"
+        else
+          ng "line finish: missing or incorrect decoration-only input"
+        fi
+      } always {
+        functions[_zrush_worker_wait]=$saved_wait
+        ZRUSH_CFG_SYNTAX_ENABLED=
+      }
     }
   } always {
     _zrush_worker_rfd=-1 _zrush_worker_ack_fd=-1
