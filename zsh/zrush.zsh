@@ -122,7 +122,8 @@ typeset -gA _ZRUSH_SYNTAX_ROLE_VAR=()
 # Variables this script consumes from `zrush config` output (validation and rollback)
 typeset -ga _ZRUSH_CFG_VARS=(
   ZRUSH_CFG_MAX_LINES ZRUSH_CFG_DELAY_MS ZRUSH_CFG_MIN_INPUT
-  ZRUSH_CFG_MODE ZRUSH_CFG_SMART_CASE ZRUSH_CFG_TAB ZRUSH_CFG_TRAILING_SPACE
+  ZRUSH_CFG_MODE ZRUSH_CFG_SMART_CASE ZRUSH_CFG_HIDE_LEADING_UNDERSCORE
+  ZRUSH_CFG_TAB ZRUSH_CFG_TRAILING_SPACE
   ZRUSH_CFG_HL_SELECTED ZRUSH_CFG_HL_MATCH ZRUSH_CFG_HL_HEADING
   ZRUSH_CFG_HL_HISTORY_NUMBER
   ZRUSH_CFG_HISTORY_LIMIT ZRUSH_CFG_SYNTAX_ENABLED
@@ -382,6 +383,11 @@ _zrush_widen() {  # $1=buffer through the cursor
     query=$word
   else
     query=$word
+  fi
+  local -a match mbegin mend
+  if [[ $query == (#b)('$'|'${')(|[[:alpha:]_][[:alnum:]_]#) ]]; then
+    keep+=$match[1]
+    query=$match[2]
   fi
   typeset -g REPLY_WIDENED=$pre$keep$run REPLY_QUERY=$query REPLY_KEEP=$keep REPLY_WORD=$word
 }
@@ -2490,7 +2496,7 @@ _zrush_send_input() {  # widened query decoration-only
   local -i rows=$REPLY_ROWS width=$REPLY_WIDTH delay=$ZRUSH_CFG_DELAY_MS
   _zrush_encode_message input "$gen" "$cand_gen" "$delay" "$PWD" "$_zrush_fuzzy" \
     "$ZRUSH_CFG_MODE" "$ZRUSH_CFG_SMART_CASE" "$rows" "$width" "$ZRUSH_CFG_TRAILING_SPACE" \
-    "$buffer" "$comments"
+    "$buffer" "$comments" "$ZRUSH_CFG_HIDE_LEADING_UNDERSCORE"
   # This notification replaces the previous one, so any frame the previous one
 # left unhanded is removed rather than sent (behavior.md "Worker Lifecycle").
   _zrush_txq_drop_notifications

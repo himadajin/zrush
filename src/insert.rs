@@ -36,6 +36,7 @@ pub(crate) fn build(
     out.extend_from_slice(batch.i_vis);
     out.extend_from_slice(batch.p_vis);
     out.extend_from_slice(batch.p_hidden);
+    let braced_parameter = batch.f != b"1" && out.ends_with(b"${");
     out.extend_from_slice(candidate.w);
 
     // Synthesis is suppressed whenever an explicit suffix would already
@@ -60,7 +61,8 @@ pub(crate) fn build(
     out.extend_from_slice(batch.s_vis);
     out.extend_from_slice(batch.i_hidden);
 
-    let nospace = synthesized
+    let nospace = braced_parameter
+        || synthesized
         || !batch.s_vis.is_empty()
         || !batch.s_hidden.is_empty()
         || !batch.i_hidden.is_empty();
@@ -92,6 +94,18 @@ mod tests {
 
     fn always_false(_: &[u8]) -> bool {
         false
+    }
+
+    #[test]
+    fn braced_parameter_leaves_room_for_the_closing_brace() {
+        let batch = Batch {
+            ip: b"KEY=${",
+            ..Batch::default()
+        };
+        assert_eq!(
+            build(&batch, &cand(b"_NAME", None), true, &never_called),
+            b"KEY=${_NAME"
+        );
     }
 
     #[test]

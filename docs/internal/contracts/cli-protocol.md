@@ -411,7 +411,7 @@ zsh は index への書き込みを query より後ろへ並べ替えず、ま�
 ```
 input:            ["input", input_generation, candidate_generation, delay_ms, cwd, query,
                    mode, smart_case, rows, width, trailing_space, buffer,
-                   interactive_comments]
+                   interactive_comments, hide_leading_underscore]
 flush:            ["flush", input_generation]
 plan-ready:       ["plan-ready", input_generation, plan_body]
 capture-required: ["capture-required", input_generation]
@@ -432,7 +432,7 @@ syntax-highlight: ["syntax-highlight", input_generation, highlight_body]
   (「Worker-Side Norms」節)。
 - `query` / `mode` / `smart_case` / `rows` / `width` は、通知時点の入力スナップショットであり、
   履歴 `plan` の同名 field と同じ意味・同じ表記である。
-  `cwd` と `trailing_space` は補完 profile の入力通知だけが持つ profile 固有の値である。
+  `cwd`、`hide_leading_underscore` と `trailing_space` は補完 profile の入力通知だけが持つ profile 固有の値である。
   `cwd` はファイル候補の合成 `/` 判定と、`buffer` の字句解析における path・command 解決の両方の基準になる。
   `buffer` と `interactive_comments` はバッファ装飾のための per-call context であり、
   一覧の計算には使わない。
@@ -447,6 +447,7 @@ syntax-highlight: ["syntax-highlight", input_generation, highlight_body]
   空の `buffer` は token を 1 個も含まないため、worker は字句解析を行わず token 0 個の event を返す。
   空バッファの変化では zsh が入力通知そのものを送らないため(behavior.md「Candidate Collection」)、
   空の `buffer` を運ぶ通知は装飾が無効なときにだけ現れる。
+- `hide_leading_underscore`: `true` / `false`。通知時点の `[matching].hide-leading-underscore` の値。
 - `interactive_comments`: `true` / `false`。通知時点で `interactive_comments` オプションが有効かを表す
   (`syntax.md`「Lexical boundaries」の `#` の扱いを決める)。
   名前空間 snapshot ではなく呼び出しごとの context として運ぶ値である(`syntax.md`「Context and purity」)。
@@ -555,10 +556,10 @@ current input は最後に受理した `input` 通知そのもの(その全フ�
 - `input_generation = 7`、再利用できる候補は無く(`candidate_generation = 0`)、
   静穏期間 30ms、`cwd = /tmp`、`query = gi`、`mode = typo`、`smart_case = true`、
   `rows = 10`、`width = 79`、`trailing_space = true`、`buffer = gi`、
-  `interactive_comments = false` の入力通知:
+  `interactive_comments = false`、`hide_leading_underscore = true` の入力通知:
 
   ```
-  77:5:input,1:7,1:0,2:30,4:/tmp,2:gi,4:typo,4:true,2:10,2:79,4:true,2:gi,5:false,,
+  84:5:input,1:7,1:0,2:30,4:/tmp,2:gi,4:typo,4:true,2:10,2:79,4:true,2:gi,5:false,4:true,,
   ```
 
 - 上の通知を受理した直後に返る `syntax-highlight`
@@ -1026,7 +1027,7 @@ zsh は受け取った遷移を実行する。窓内の移動に通信は不要�
   この判定はプラン計算時点のスナップショットであり、zsh は確定時に再検証しない
   (該当ディレクトリがプラン計算後に削除・変更されていても、返された挿入テキストをそのまま使う)。
 - 末尾スペースは補完 profile の入力通知で `trailing_space = true` かつ nospace 条件
-  (`S` / `s` / `I` のいずれかが非空、または `/` 合成に該当)に該当しないとき、
+  (`S` / `s` / `I` のいずれかが非空、`/` 合成に該当、または非ファイル候補で `w` の直前が `${`)に該当しないとき、
   この時点で付与済みとして返す。
 
 #### Plan Application (zsh-Side Normative)
@@ -1082,9 +1083,12 @@ zsh は一覧を消す。
 > completion/history profile ごとの結果順と common-prefix — `src/plan.rs`。history profile のプラン全体 — `tests/vectors/plan/`。
 
 - **隠し候補の除外**: クエリの先頭バイトが `.` でないとき、`f = 1` のバッチに属し match-text が `.` で始まる候補を、ティア判定より前に除外する(空クエリも「`.` で始まらない」に含む)。
+  補完 profile で `hide_leading_underscore = true` のときは、空を含む `_` 始まりでないクエリに対して、
+  `f = 1` でないバッチで match-text が `_` から始まる候補もティア判定前に除外する。
+  `_` を 1 文字でも先頭に入力すると通常の照合に戻る。履歴には適用しない。
   除外した候補は一覧にも common-prefix にも入らない。
   捕獲 fork が `globdots` でドットファイル候補を無条件に生成する(behavior.md「Candidate Collection」)ため、隠しファイルをドット入力まで伏せる判断はこの規則が一手に担う。
-  除外を `f = 1` に限るのは、`globdots` が増やすのが glob 由来のファイル候補だけであり、ドット始まりでもファイル候補でないものの見え方を変えないため。
+  ドット始まりの除外を `f = 1` に限るのは、`globdots` が増やすのが glob 由来のファイル候補だけであり、ドット始まりでもファイル候補でないものの見え方を変えないため。
 - モードは累積的に広がる: `typo` ⊇ `substring` ⊇ `prefix`。
   - `prefix`: match-text がクエリで始まる。
   - `substring`: match-text がクエリを部分文字列として含む。
@@ -1228,6 +1232,7 @@ typeset -g  ZRUSH_CFG_DELAY_MS='30'
 typeset -g  ZRUSH_CFG_MIN_INPUT='0'
 typeset -g  ZRUSH_CFG_MODE='typo'
 typeset -g  ZRUSH_CFG_SMART_CASE='true'
+typeset -g  ZRUSH_CFG_HIDE_LEADING_UNDERSCORE='true'
 typeset -g  ZRUSH_CFG_TAB='menu'
 typeset -g  ZRUSH_CFG_TRAILING_SPACE='true'
 typeset -g  ZRUSH_CFG_HL_SELECTED='standout'
