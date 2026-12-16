@@ -422,3 +422,36 @@ fn hidden_entries_stay_out_until_the_query_starts_with_a_dot() {
         "(cap-3c) hidden entries not filtered: {post:?}"
     );
 }
+
+#[test]
+fn underscore_parameter_completion() {
+    let mut host = Host::boot_completion("typeset -g __ZRUSHUNIQUE=1", 10);
+    host.send_keys_wait_plan(PlanShape::Zero, "echo $ZRUSHUNIQUE");
+    host.clear_line();
+    for (prefix, expected) in [
+        ("$", "echo $__ZRUSHUNIQUE "),
+        ("${", "echo ${__ZRUSHUNIQUE"),
+    ] {
+        host.send_keys_wait_plan(PlanShape::Nonempty, &format!("echo {prefix}_ZRUSHUNIQUE"));
+        assert!(host.postdisplay("parameter name").contains("__ZRUSHUNIQUE"));
+        host.send_keys(keys::DOWN);
+        host.send_keys(keys::ENTER);
+        host.assert_buffer(expected, "parameter insertion");
+        host.clear_line();
+    }
+}
+
+#[test]
+fn underscore_command_visibility_follows_config() {
+    let mut host = Host::boot_completion("__zrtestunique() { : }", 10);
+    host.send_keys_wait_plan(PlanShape::Zero, "zrtestunique");
+    host.clear_line();
+    host.write_config("[matching]\nhide-leading-underscore = false\n");
+    host.send_line(":");
+    host.sync_prompt(Duration::from_secs(5));
+    host.send_keys_wait_plan(PlanShape::Nonempty, "zrtestunique");
+    assert!(
+        host.postdisplay("unfiltered commands")
+            .contains("__zrtestunique")
+    );
+}

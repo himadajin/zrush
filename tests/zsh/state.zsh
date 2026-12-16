@@ -47,6 +47,12 @@ unset ZDOTDIR
   () {
     local buf word keep query
     for buf word keep query in \
+      'echo $' '$' '$' '' \
+      'echo ${' '${' '${' '' \
+      'cmd --opt=$__NAME' '--opt=$__NAME' '--opt=$' __NAME \
+      'echo ${_NA' '${_NA' '${' _NA \
+      'echo $HOME/_d' '$HOME/_d' '$HOME/' _d \
+      'echo $(cmd)' '$(cmd)' '' '$(cmd)' \
       'ls ~/my\ docs/in' '~/my\ docs/in' '~/my\ docs/' in \
       'ls a\\ b/in' 'b/in' 'b/' in \
       'ls a\\\ b\ c/in' 'a\\\ b\ c/in' 'a\\\ b\ c/' in \
@@ -530,7 +536,7 @@ unset ZDOTDIR
       (( $#_zrush_worker_txq == 1 )) || hit_wire=0
       if wire_fields "$_zrush_worker_txq[1]"; then
         hf=( "${(@)REPLY_FIELDS}" )
-        (( $#hf == 13 )) || hit_wire=0
+        (( $#hf == 14 )) || hit_wire=0
         [[ $hf[1] == input && $hf[3] == 7 && $hf[4] == 30 ]] || hit_wire=0
         (( $hf[2] == _zrush_input_gen )) || hit_wire=0
       else
@@ -934,7 +940,7 @@ unset ZDOTDIR
       # (behavior.md "Candidate Collection"). Only the first two also clear the listing; input
       # pressure merely defers, so what is showing stays until a result replaces it.
       local -i suppress_wire=1
-      _zrush_encode_message input 7 0 30 /tmp gi typo true 10 79 true gi false
+      _zrush_encode_message input 7 0 30 /tmp gi typo true 10 79 true gi false true
       local queued_input=$REPLY why=
       for why in blank min-input pressure; do
         wire_reset $wire_fd

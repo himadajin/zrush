@@ -29,6 +29,7 @@ history-number = "faint" # 履歴イベント番号
 [matching]
 mode = "typo"         # "prefix" / "substring" / "typo"(後ほど広く拾う)
 smart-case = true     # クエリが全小文字なら大小無視
+hide-leading-underscore = true # 名前の先頭に _ を打つまで _ 始まりの非ファイル候補を隠す
 
 [insert]
 tab = "menu"          # 下記「Tab の挙動」参照

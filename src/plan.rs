@@ -18,6 +18,7 @@ pub(crate) struct Params {
     pub query: Vec<u8>,
     pub mode: Mode,
     pub smart_case: bool,
+    pub hide_leading_underscore: bool,
     pub rows: usize,
     pub width: usize,
     pub trailing_space: bool,
@@ -64,11 +65,17 @@ pub(crate) fn compute(
     // (cli-protocol.md "common-prefix Semantics").
     let mut prefix_texts: Vec<&[u8]> = Vec::new();
     // See cli-protocol.md "Matching and Ranking Semantics".
-    let hidden_opt_in = params.query.first() == Some(&b'.');
+    let hide_dotfiles = !params.query.starts_with(b".");
+    let hide_underscore = params.producer == Producer::Compsys
+        && params.hide_leading_underscore
+        && !params.query.starts_with(b"_");
     for idx in 0..source.candidate_count() {
         let cand = source.candidate(idx);
         let text = cand.match_text();
-        if !hidden_opt_in && text.starts_with(b".") && batches[cand.batch].f == b"1" {
+        let file = batches[cand.batch].f == b"1";
+        if (file && hide_dotfiles && text.starts_with(b"."))
+            || (!file && hide_underscore && text.starts_with(b"_"))
+        {
             continue;
         }
         if let Some(hit) = qm.classify(text) {
@@ -223,6 +230,7 @@ mod tests {
                 query,
                 mode,
                 smart_case,
+                hide_leading_underscore: true,
                 rows,
                 width,
                 trailing_space,
@@ -284,6 +292,7 @@ mod tests {
                 query,
                 mode,
                 smart_case,
+                hide_leading_underscore: true,
                 rows,
                 width,
                 trailing_space: false,
@@ -306,6 +315,7 @@ mod tests {
             query: query.as_bytes().to_vec(),
             mode,
             smart_case: true,
+            hide_leading_underscore: true,
             rows,
             width,
             trailing_space,
@@ -579,6 +589,49 @@ mod tests {
         };
         let p = parse_wire(&run(&params("", Mode::Typo, 10, 40, false), &stdin, &no_dir).unwrap());
         assert_eq!(candidate_rows(&p), vec![b".PHONY".to_vec()]);
+    }
+
+    #[test]
+    fn leading_underscore_is_opt_in_for_non_file_completions() {
+        let stdin = [header(&[]), word("__CODEX"), word("my_codex")].concat();
+        let plan = |params: Params| parse_wire(&run(&params, &stdin, &no_dir).unwrap());
+        let completion = |query| params(query, Mode::Typo, 10, 10, false);
+
+        let empty = plan(completion(""));
+        assert_eq!(empty.common_prefix, b"my_codex");
+        assert_eq!(candidate_rows(&empty), [b"my_codex"]);
+        assert_eq!(candidate_rows(&plan(completion("codex"))), [b"my_codex"]);
+        let both = [b"__CODEX ".to_vec(), b"my_codex".to_vec()];
+        assert_eq!(candidate_rows(&plan(completion("_codex"))), both);
+        assert_eq!(
+            candidate_rows(&plan(Params {
+                hide_leading_underscore: false,
+                ..completion("codex")
+            })),
+            both
+        );
+        assert_eq!(
+            candidate_rows(&plan(history_params("CODEX", Mode::Typo, 10, 40))),
+            [b"__CODEX"]
+        );
+    }
+
+    #[test]
+    fn underscore_files_survive_and_hidden_literals_do_not_suppress_fuzzy_hits() {
+        let stdin = [
+            header(&[]),
+            word("_init"),
+            header(&[("f", "1")]),
+            word("__init__.py"),
+        ]
+        .concat();
+        let p =
+            parse_wire(&run(&params("init", Mode::Typo, 10, 40, false), &stdin, &no_dir).unwrap());
+        assert_eq!(candidate_rows(&p), [b"__init__.py"]);
+        let stdin = [header(&[]), word("_gti"), word("git")].concat();
+        let p =
+            parse_wire(&run(&params("gti", Mode::Typo, 10, 40, false), &stdin, &no_dir).unwrap());
+        assert_eq!(candidate_rows(&p), [b"git"]);
     }
 
     #[test]

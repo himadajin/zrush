@@ -88,6 +88,7 @@ pub struct Config {
     // [matching]
     pub mode: Mode,
     pub smart_case: bool,
+    pub hide_leading_underscore: bool,
     // [insert]
     pub tab: TabBehavior,
     pub trailing_space: bool,
@@ -115,6 +116,7 @@ impl Default for Config {
             hl_history_number: "faint".into(),
             mode: Mode::Typo,
             smart_case: true,
+            hide_leading_underscore: true,
             tab: TabBehavior::Menu,
             trailing_space: true,
             history_limit: 5000,
@@ -244,6 +246,10 @@ fn apply_key(
         }
         ("matching", "mode") => {
             cfg.mode = enum_val(val, table, key, cfg.mode, warnings);
+        }
+        ("matching", "hide-leading-underscore") => {
+            cfg.hide_leading_underscore =
+                bool_val(val, table, key, cfg.hide_leading_underscore, warnings);
         }
         ("matching", "smart-case") => {
             cfg.smart_case = bool_val(val, table, key, cfg.smart_case, warnings);
@@ -471,13 +477,17 @@ pub fn to_zsh(result: &LoadResult) -> String {
     use std::fmt::Write as _;
     let c = &result.config;
     let mut o = String::new();
-    let scalars: [(&str, String); 14] = [
+    let scalars: [(&str, String); 15] = [
         ("ZRUSH_BUILD_STAMP", BUILD_STAMP.to_string()),
         ("ZRUSH_CFG_MAX_LINES", c.max_lines.to_string()),
         ("ZRUSH_CFG_DELAY_MS", c.delay_ms.to_string()),
         ("ZRUSH_CFG_MIN_INPUT", c.min_input.to_string()),
         ("ZRUSH_CFG_MODE", c.mode.as_str().to_string()),
         ("ZRUSH_CFG_SMART_CASE", c.smart_case.to_string()),
+        (
+            "ZRUSH_CFG_HIDE_LEADING_UNDERSCORE",
+            c.hide_leading_underscore.to_string(),
+        ),
         ("ZRUSH_CFG_TAB", c.tab.as_str().to_string()),
         ("ZRUSH_CFG_TRAILING_SPACE", c.trailing_space.to_string()),
         ("ZRUSH_CFG_HL_SELECTED", c.hl_selected.clone()),
@@ -529,6 +539,7 @@ mod tests {
         assert_eq!(c.hl_history_number, "faint");
         assert_eq!(c.mode, Mode::Typo);
         assert!(c.smart_case);
+        assert!(c.hide_leading_underscore);
         assert_eq!(c.tab, TabBehavior::Menu);
         assert!(c.trailing_space);
         assert_eq!(c.history_limit, 5000);
@@ -593,6 +604,7 @@ mod tests {
             [matching]
             mode = "substring"
             smart-case = false
+            hide-leading-underscore = false
 
             [insert]
             tab = "insert"
@@ -625,6 +637,7 @@ mod tests {
         assert_eq!(c.min_input, 2);
         assert_eq!(c.mode, Mode::Substring);
         assert!(!c.smart_case);
+        assert!(!c.hide_leading_underscore);
         assert_eq!(c.tab, TabBehavior::Insert);
         assert!(!c.trailing_space);
         assert_eq!(c.history_limit, 200);

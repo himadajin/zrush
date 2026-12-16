@@ -196,6 +196,7 @@ fn run_vector_raw(path: &Path) -> std::process::Output {
                 value("--trailing-space").as_bytes(),
                 b"",
                 b"false",
+                b"true",
             ]),
             msg(&[b"store", b"1", b"live", b"1", BINDING, &payload]),
         ]

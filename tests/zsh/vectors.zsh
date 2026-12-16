@@ -386,6 +386,7 @@ reserialize_plan() {  # -> REPLY=bytes, or return 1 with REPLY=reason
       local saved_pwd=$PWD
       wire_reset $wire_fd
       ZRUSH_CFG_DELAY_MS=30 ZRUSH_CFG_MODE=typo ZRUSH_CFG_SMART_CASE=true
+      ZRUSH_CFG_HIDE_LEADING_UNDERSCORE=true
       ZRUSH_CFG_MAX_LINES=10 ZRUSH_CFG_TRAILING_SPACE=true
       LINES=11 COLUMNS=80
       _zrush_cc_fp= _zrush_cc_time=0 _zrush_cc_cand_gen=0 _zrush_cc_staged=()

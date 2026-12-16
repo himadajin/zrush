@@ -852,7 +852,8 @@ fn parse_input(fields: Vec<Vec<u8>>, now: Instant) -> Option<CurrentInput> {
         trailing_space,
         buffer,
         interactive_comments,
-    ] = <[Vec<u8>; 13]>::try_from(fields).ok()?;
+        hide_leading_underscore,
+    ] = <[Vec<u8>; 14]>::try_from(fields).ok()?;
 
     let generation = parse_identifier(&generation)?;
     let candidate_generation = parse_reference(&candidate_generation)?;
@@ -867,6 +868,7 @@ fn parse_input(fields: Vec<Vec<u8>>, now: Instant) -> Option<CurrentInput> {
         interactive_comments,
         params: plan::Params {
             trailing_space: parse_bool(&trailing_space)?,
+            hide_leading_underscore: parse_bool(&hide_leading_underscore)?,
             ..parse_layout_params(Producer::Compsys, query, &mode, &smart_case, &rows, &width)?
         },
         resolved_generation: None,
@@ -922,6 +924,7 @@ fn parse_layout_params(
         query,
         mode: Mode::parse(std::str::from_utf8(mode).ok()?)?,
         smart_case: parse_bool(smart_case)?,
+        hide_leading_underscore: false,
         rows: parse_positive_usize(rows)?,
         width: parse_positive_usize(width)?,
         trailing_space: false,
@@ -1323,6 +1326,7 @@ mod tests {
             b"true",
             buffer,
             b"false",
+            b"true",
         ]
     }
 
@@ -2068,9 +2072,7 @@ mod tests {
                     .collect(),
             );
         }
-        // Shape and enumeration violations of the same notification. Dropping
-        // the last field is exactly the twelve-field shape of the previous
-        // wire, and one field past the notification is no notification either.
+        // Shape and enumeration violations of the same notification.
         let mut short = input_notification(b"1", b"0", b"30");
         short.pop();
         malformed.push(short.iter().map(|field| field.to_vec()).collect());
@@ -2084,6 +2086,7 @@ mod tests {
             (9, b"0"),
             (12, b"TRUE"),
             (12, b""),
+            (13, b"1"),
         ] {
             let mut fields = input_notification(b"1", b"0", b"30");
             fields[index] = value;
@@ -2550,7 +2553,7 @@ mod tests {
     #[test]
     fn the_contract_examples_are_this_wire() {
         let input =
-            b"77:5:input,1:7,1:0,2:30,4:/tmp,2:gi,4:typo,4:true,2:10,2:79,4:true,2:gi,5:false,,";
+            b"84:5:input,1:7,1:0,2:30,4:/tmp,2:gi,4:typo,4:true,2:10,2:79,4:true,2:gi,5:false,4:true,,";
         let unknown_command = b"42:16:syntax-highlight,1:7,14:1\0unknown 0 2\0,,";
         let no_tokens = b"29:16:syntax-highlight,1:7,2:0\0,,";
         let capture_required = b"24:16:capture-required,1:7,,";
@@ -2562,7 +2565,7 @@ mod tests {
         // spells decoration being off.
         let bufferless = message(&[
             b"input", b"7", b"0", b"30", b"/tmp", b"gi", b"typo", b"true", b"10", b"79", b"true",
-            b"", b"false",
+            b"", b"false", b"true",
         ]);
 
         let run_examples = |first: Vec<u8>| {
